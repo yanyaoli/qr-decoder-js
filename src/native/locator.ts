@@ -39,9 +39,9 @@ function crossCheck(image: BitMatrix, x: number, y: number, vertical: boolean, l
   return { center: (a + b) / 2, size };
 }
 
-function findPatterns(image: BitMatrix): Candidate[] {
+function findPatterns(image: BitMatrix, step: number): Candidate[] {
   const candidates: Candidate[] = [];
-  for (let y = 0; y < image.height; y++) {
+  for (let y = 0; y < image.height; y += step) {
     const row = image.row(y);
     let first = 0, second = 0, middle = 0, fourth = 0, last = 0;
     let start = 0;
@@ -61,7 +61,9 @@ function findPatterns(image: BitMatrix): Candidate[] {
         const horizontal = vertical && crossCheck(image, cx, vertical.center, false, unit);
         if (vertical && horizontal && Math.max(vertical.size, horizontal.size) < Math.min(vertical.size, horizontal.size) * 2.5) {
           const size = (vertical.size + horizontal.size) / 2;
-          const existing = candidates.find(p => Math.hypot(p.x - horizontal.center, p.y - vertical.center) < Math.max(p.size, size) * 2 && Math.abs(p.size - size) < size);
+          const existing = candidates.find(p =>
+            Math.abs(p.size - size) < size &&
+            (p.x - horizontal.center) ** 2 + (p.y - vertical.center) ** 2 < 4 * Math.max(p.size, size) ** 2);
           if (existing) {
             const n = ++existing.hits;
             existing.x += (horizontal.center - existing.x) / n;
@@ -73,7 +75,7 @@ function findPatterns(image: BitMatrix): Candidate[] {
       start = x; color = current;
     }
   }
-  return candidates.filter(p => p.hits >= Math.max(1, Math.floor(p.size / 2))).sort((a, b) => b.hits - a.hits).slice(0, 24);
+  return candidates.filter(p => p.hits >= Math.max(1, Math.floor(p.size / (2 * step)))).sort((a, b) => b.hits - a.hits).slice(0, 24);
 }
 
 function findAlignment(image: BitMatrix, expected: Point, size: number, radius: number): Point {
@@ -105,8 +107,8 @@ function findAlignment(image: BitMatrix, expected: Point, size: number, radius: 
 }
 
 /** Find candidate QR finder triples and estimate their module dimensions. */
-export function* locate(image: BitMatrix): IterableIterator<QRLocation> {
-  const patterns = findPatterns(image);
+export function* locate(image: BitMatrix, step = 1): IterableIterator<QRLocation> {
+  const patterns = findPatterns(image, step);
   const choices: Array<{ location: QRLocation; score: number; size: number; radius: number }> = [];
   for (let i = 0; i < patterns.length; i++) for (let j = i + 1; j < patterns.length; j++) for (let k = j + 1; k < patterns.length; k++) {
     const triple = [patterns[i], patterns[j], patterns[k]];

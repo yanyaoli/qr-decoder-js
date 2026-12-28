@@ -28,7 +28,9 @@ if (result.success) {
 
 `decodeQRFile` accepts a `File`, `Blob`, image, canvas, `ImageData`, or RGBA data object. Use `decodeQRImageData(imageData, options)` for pixel data directly. Both functions return a promise containing one result.
 
-Options include `mode` (`fast`, `balanced`, or `aggressive`, the default), `tryInvert`, and `characterSet` for byte segments without an ECI encoding. Unmarked encodings are otherwise guessed. `rawBytes` provides the decoded bytes when an explicit encoding is needed.
+For opaque camera frames use `decodeQRImageData(frame, { mode: "live" })`. This mode scans the original first, then tries blue ink, local regions and small symbols. Use a worker and supply the latest frame with a short edge around 960 pixels.
+
+Options include `mode` (`fast`, `live`, `balanced`, or `aggressive`, the default), `tryInvert`, and `characterSet` for byte segments without an ECI encoding. Unmarked encodings are otherwise guessed. `rawBytes` provides the decoded bytes when an explicit encoding is needed.
 
 ## Development
 

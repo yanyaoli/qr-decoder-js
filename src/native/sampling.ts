@@ -1,3 +1,4 @@
+import { VERSIONS } from './versions.js';
 import { BitMatrix } from './matrix.js';
 import { isVersionValid } from './matrix-decoder.js';
 import type { Point, QRLocation } from './locator.js';
@@ -61,4 +62,79 @@ export function extract(image: BitMatrix, location: QRLocation, soft = false, ch
     confidence[y * n + x] = votes === 0 || votes === 6 ? 210 : 40 + Math.abs(2 * votes - 6) * 20;
   }
   return { matrix, mappingFunction, confidence };
+}
+
+// On bent paper the four-point projection can miss the middle by a whole module.
+// Match the 5x5 alignment targets locally, then interpolate their residual offsets.
+function alignmentOffset(image: BitMatrix, project: (x: number, y: number) => Point, x: number, y: number): Point {
+  const center = project(x, y), right = project(x + 1, y);
+  const radius = Math.min(16, Math.ceil(3 * Math.hypot(right.x - center.x, right.y - center.y)));
+  const pattern: Array<{ x: number; y: number; black: boolean }> = [];
+  for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+    const p = project(x + dx, y + dy);
+    pattern.push({ x: Math.floor(p.x), y: Math.floor(p.y), black: Math.max(Math.abs(dx), Math.abs(dy)) !== 1 });
+  }
+
+  let fewest = 3, nearest = Infinity;
+  let anchor = { x: 0, y: 0 };
+  const matches: Point[] = [];
+  for (let dy = -radius; dy <= radius; dy++) for (let dx = -radius; dx <= radius; dx++) {
+    let errors = 0;
+    for (const p of pattern) {
+      if (image.get(p.x + dx, p.y + dy) !== p.black && ++errors > fewest) break;
+    }
+    if (errors > fewest) continue;
+    if (errors < fewest) {
+      fewest = errors;
+      matches.length = 0;
+      nearest = Infinity;
+    }
+    const distance = dx * dx + dy * dy;
+    const offset = { x: dx, y: dy };
+    matches.push(offset);
+    if (distance < nearest) {
+      nearest = distance;
+      anchor = offset;
+    }
+  }
+  // Average only the connected neighbourhood of the closest match. Picking
+  // one edge of a flat response biases the projection on low-resolution frames.
+  let sx = 0, sy = 0, count = 0;
+  for (const p of matches) {
+    if (Math.hypot(p.x - anchor.x, p.y - anchor.y) >= radius * 0.48) continue;
+    sx += p.x;
+    sy += p.y;
+    count++;
+  }
+  return count ? { x: sx / count, y: sy / count } : { x: 0, y: 0 };
+}
+
+export function resampleGrid(image: BitMatrix, n: number, project: (x: number, y: number) => Point) {
+  const centers = VERSIONS[(n - 21) / 4].alignment;
+  const end = centers.length - 1;
+  if (end < 2) return null;
+  const offsets = centers.map((y, j) => centers.map((x, i) => {
+    // The three corners occupied by finder patterns already anchor the projection.
+    if ((i === 0 && j === end) || (j === 0 && (i === 0 || i === end))) return { x: 0, y: 0 };
+    return alignmentOffset(image, project, x + 0.5, y + 0.5);
+  }));
+  const axis = Array.from({ length: n }, (_, u) => {
+    let index = 0;
+    while (index < end - 1 && u > centers[index + 1]) index++;
+    const span = centers[index + 1] - centers[index];
+    return { index, weight: Math.max(0, Math.min(1, (u - centers[index]) / span)) };
+  });
+  const matrix = BitMatrix.createEmpty(n, n);
+  for (let y = 0; y < n; y++) {
+    const { index: j, weight: v } = axis[y];
+    for (let x = 0; x < n; x++) {
+      const { index: i, weight: u } = axis[x];
+      const a = offsets[j][i], b = offsets[j][i + 1], c = offsets[j + 1][i], d = offsets[j + 1][i + 1];
+      const p = project(x + 0.5, y + 0.5);
+      const dx = (1 - v) * ((1 - u) * a.x + u * b.x) + v * ((1 - u) * c.x + u * d.x);
+      const dy = (1 - v) * ((1 - u) * a.y + u * b.y) + v * ((1 - u) * c.y + u * d.y);
+      matrix.set(x, y, image.get(Math.floor(p.x + dx), Math.floor(p.y + dy)));
+    }
+  }
+  return matrix;
 }

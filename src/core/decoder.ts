@@ -2,6 +2,7 @@
 // with robust multi-channel (blue/red/contrast), edge sharpening, CLAHE, tilt shear compensation,
 // center-zoom for distant codes, and universal multi-encoding detection.
 
+import { scanBlueInk, scanBlueRegion, scanStretchedInk } from './live.js';
 import { scanQR } from '../native/scanner.js';
 import type { ReaderOptions } from '../types.js';
 import {
@@ -25,16 +26,17 @@ const DEFAULT_READER_OPTIONS = {
   tryInvert: true,
 };
 
-const MODES = ['fast', 'balanced', 'aggressive'];
+const MODES = ['fast', 'live', 'balanced', 'aggressive'];
 
 /**
  * Decode a QR code from ImageData.
  *
  * @param {ImageData} imageData
  * @param {object} [options]
- * @param {'fast'|'balanced'|'aggressive'} [options.mode='aggressive']
+ * @param {'fast'|'live'|'balanced'|'aggressive'} [options.mode='aggressive']
  *   - fast: original only;
- *   - balanced: original + contrast-stretched red/blue-enhanced + sharpen + CLAHE + fast tilt shear + center-zoom;
+ *   - live: original + adaptive ink, small color codes and bounded local crops;
+ *   - balanced: live ink passes + contrast-stretched red/blue-enhanced + sharpen + CLAHE + fast tilt shear + center-zoom;
  *   - aggressive: balanced + full 6-angle shear + color-aware quiet-zone, morphology,
  *     Otsu, adaptive-binary, and inverted variants.
  * @returns {Promise<import('../types').DecodeResult>}
@@ -42,9 +44,9 @@ const MODES = ['fast', 'balanced', 'aggressive'];
 export async function decodeQRImageData(imageData, options: ReaderOptions = {}) {
   if (
     !imageData ||
-    typeof imageData.width !== 'number' ||
-    typeof imageData.height !== 'number' ||
-    !imageData.data
+    !Number.isInteger(imageData.width) || imageData.width <= 0 ||
+    !Number.isInteger(imageData.height) || imageData.height <= 0 ||
+    imageData.data?.length !== imageData.width * imageData.height * 4
   ) {
     return { success: false, error: 'Invalid image data (expected ImageData or {width,height,data})' };
   }
@@ -53,25 +55,53 @@ export async function decodeQRImageData(imageData, options: ReaderOptions = {}) 
   const effectiveMode = MODES.includes(mode) ? mode : 'balanced';
   const readerOptions = { ...DEFAULT_READER_OPTIONS, ...readerOverrides };
 
-  const attempts = buildDecodeAttempts(imageData, effectiveMode, readerOptions.tryInvert !== false);
+  const invert = readerOptions.tryInvert !== false;
+  const { width, height, data } = imageData;
+  const pixels = data instanceof Uint8ClampedArray ? data : new Uint8ClampedArray(data);
+  const step = effectiveMode === 'live' && Math.min(width, height) >= 640 ? 3 : 1;
+  let hit = scanQR(pixels, width, height, invert, false, step);
+  let successVersion = 'original';
 
-  let hit = null;
-  let successVersion = null;
-
-  for (const ver of attempts) {
-    try {
-      const pixels = ver.data.data instanceof Uint8ClampedArray
-        ? ver.data.data : new Uint8ClampedArray(ver.data.data);
-      hit = scanQR(pixels, ver.data.width, ver.data.height, readerOptions.tryInvert !== false, ver.soft === true);
-      if (hit) {
-        successVersion = ver.label;
-        break;
+  // Run inexpensive ink-specific passes before allocating full-frame colour variants.
+  if (!hit && effectiveMode !== 'fast') {
+    hit = scanBlueInk(imageData);
+    successVersion = 'adaptive-binary-blue-enhanced';
+    if (!hit && Math.max(width, height) <= 350) {
+      const enlarged = enlargeSmallColorCode(imageData);
+      if (enlarged) hit = scanQR(enlarged.data, enlarged.width, enlarged.height, invert, true);
+      successVersion = 'small-color-upscaled';
+    }
+    if (!hit && Math.min(width, height) > 960) {
+      hit = scanStretchedInk(imageData);
+      successVersion = 'otsu-binary-blue-enhanced-stretched';
+    }
+    if (!hit) {
+      for (const center of [0.5, 0.6, 0.4]) {
+        hit = scanBlueRegion(imageData, center);
+        if (hit) {
+          successVersion = 'blue-region';
+          break;
+        }
       }
-    } catch (e) {
-      console.warn(`Preprocess version "${ver.label}" decode failed:`, e);
     }
   }
 
+  if (!hit && (effectiveMode === 'balanced' || effectiveMode === 'aggressive')) {
+    const attempts = buildDecodeAttempts(imageData, effectiveMode, invert);
+    for (const ver of attempts) {
+      try {
+        const variant = ver.data.data instanceof Uint8ClampedArray
+          ? ver.data.data : new Uint8ClampedArray(ver.data.data);
+        hit = scanQR(variant, ver.data.width, ver.data.height, invert);
+        if (hit) {
+          successVersion = ver.label;
+          break;
+        }
+      } catch (e) {
+        console.warn(`Preprocess version "${ver.label}" decode failed:`, e);
+      }
+    }
+  }
   if (!hit) {
     return { success: false, error: 'No QR code found in the image' };
   }
@@ -96,15 +126,11 @@ export async function decodeQRImageData(imageData, options: ReaderOptions = {}) 
  * Build an ordered list of decode attempts lazily.
  *
  * @param {ImageData} imageData
- * @param {'fast'|'balanced'|'aggressive'} mode
+ * @param {'balanced'|'aggressive'} mode
  * @yields {{ data: ImageData, label: string }}
  */
 function* buildDecodeAttempts(imageData, mode = 'balanced', tryInvert = true) {
   const { width, height } = imageData;
-
-  // Stage 1: original (covers standard B&W QR codes in single pass)
-  yield { data: imageData, label: 'original' };
-  if (mode === 'fast') return;
 
   // Stage 2: high-efficiency color/blue-ink rescue channels (contrast-stretched 2*R-B and red-channel)
   const preprocessVariants = generatePreprocessVariants(imageData);
@@ -204,10 +230,6 @@ function* buildDecodeAttempts(imageData, mode = 'balanced', tryInvert = true) {
   if (tryInvert) for (const source of binarySources) {
     const inverted = generateInvertedVariant(source.data);
     yield { data: inverted.data, label: `inverted-${source.label}` };
-  }
-  if (Math.max(width, height) <= 350) {
-    const enlarged = enlargeSmallColorCode(imageData);
-    if (enlarged) yield { data: enlarged, label: 'small-color-upscaled', soft: true };
   }
 }
 

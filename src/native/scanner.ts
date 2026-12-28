@@ -1,19 +1,29 @@
 import { binarize } from './binarize.js';
 import { BitMatrix } from './matrix.js';
 import { locate, type QRLocation } from './locator.js';
-import { extract } from './sampling.js';
+import { extract, resampleGrid } from './sampling.js';
 import { decode } from './matrix-decoder.js';
 import type { Payload } from './bitstream.js';
 
-function scanMatrix(image: BitMatrix, soft: boolean): Payload | null {
+export function scanMatrix(image: BitMatrix, soft: boolean, step = 1): Payload | null {
   const retryLocations: QRLocation[] = [];
-  for (const location of locate(image)) {
+  let gridTried = false;
+  for (const location of locate(image, step)) {
     if (soft && retryLocations.length < 6) retryLocations.push(location);
     try {
       const sampled = extract(image, location, false, true);
       if (!sampled) continue;
       const result = decode(sampled.matrix);
       if (result) return result;
+      // Version 7+ has interior alignment marks and a checked version field.
+      if (!gridTried && location.dimension >= 45) {
+        gridTried = true;
+        const corrected = resampleGrid(image, location.dimension, sampled.mappingFunction);
+        if (corrected) {
+          const recovered = decode(corrected);
+          if (recovered) return recovered;
+        }
+      }
     } catch {
       // A degenerate candidate does not prevent trying other finder triples.
     }
@@ -45,7 +55,14 @@ function scanMatrix(image: BitMatrix, soft: boolean): Payload | null {
   return null;
 }
 
-export function scanQR(data: Uint8ClampedArray, width: number, height: number, tryInvert = true, soft = false): Payload | null {
-  const { binarized, inverted } = binarize(data, width, height, tryInvert);
-  return scanMatrix(binarized, soft) || (inverted ? scanMatrix(inverted, soft) : null);
+export function scanQR(data: Uint8ClampedArray, width: number, height: number, tryInvert = true, soft = false, step = 1): Payload | null {
+  const { binarized } = binarize(data, width, height, false, step > 1);
+  const result = scanMatrix(binarized, soft, step);
+  if (result || !tryInvert) return result;
+  // Only invert on a miss; the original matrix is private to this scan.
+  for (let y = 0; y < height; y++) {
+    const row = binarized.row(y);
+    for (let x = 0; x < width; x++) row[x] ^= 1;
+  }
+  return scanMatrix(binarized, soft, step);
 }

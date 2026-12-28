@@ -18,10 +18,11 @@ export interface DecodeResult {
 export interface ReaderOptions {
   /** Rescue depth:
    *  - fast: original only (fastest for high-framerate video stream)
-  *  - balanced: original + color rescue + sharpening + CLAHE + fast shear + center crop
+   *  - live: original + adaptive blue ink, small color codes and bounded local crops
+   *  - balanced: original + color rescue + sharpening + CLAHE + fast shear + center crop
   *  - aggressive: balanced + quiet-zone, dot-matrix, Otsu, adaptive binary, and inverted variants
    */
-  mode?: 'fast' | 'balanced' | 'aggressive';
+  mode?: 'fast' | 'live' | 'balanced' | 'aggressive';
   /** @deprecated Accepted for compatibility; the TypeScript engine decodes QR codes only. */
   formats?: string[];
   /** @deprecated Accepted for compatibility; finder detection handles rotation automatically. */
