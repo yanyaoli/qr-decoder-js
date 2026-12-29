@@ -5,3 +5,11 @@
  * expanding the package's public compatibility surface.
  */
 export { decodeQRImageData, decodeQRFile } from './core/decoder.js';
+export type {
+  DecodeResult,
+  ReaderOptions,
+  QRPoint,
+  QRLocation,
+  ImageDataInput,
+  DecodeInput,
+} from './types.js';

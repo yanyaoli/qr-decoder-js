@@ -1,3 +1,30 @@
+export interface QRPoint {
+  x: number;
+  y: number;
+}
+
+export interface QRLocation {
+  topLeft: QRPoint;
+  topRight: QRPoint;
+  bottomLeft: QRPoint;
+  alignmentPattern: QRPoint;
+  dimension: number;
+}
+
+export type ImageDataInput =
+  | ImageData
+  | { width: number; height: number; data: Uint8ClampedArray | Uint8Array | number[] };
+
+export type DecodeInput =
+  | File
+  | Blob
+  | ImageData
+  | ImageBitmap
+  | HTMLImageElement
+  | HTMLCanvasElement
+  | OffscreenCanvas
+  | { width: number; height: number; data: Uint8ClampedArray | Uint8Array | number[] };
+
 export interface DecodeResult {
   success: boolean;
   /** The decoded text content. */
@@ -10,6 +37,8 @@ export interface DecodeResult {
   rawBytes?: Uint8Array;
   /** QR symbol version (1–40). */
   qrVersion?: number;
+  /** QR finder/alignment corner coordinates mapped to the input image space. */
+  location?: QRLocation;
   /** Preprocess version that matched, such as original, color rescue, adaptive binary, or inverted. */
   version?: string;
   error?: string;
@@ -30,23 +59,3 @@ export interface ReaderOptions {
   /** Optional AbortSignal to cancel long-running decoding attempts. */
   signal?: AbortSignal;
 }
-
-export function decodeQRImageData(
-  imageData:
-    | ImageData
-    | { width: number; height: number; data: Uint8ClampedArray | Uint8Array | number[] },
-  options?: ReaderOptions
-): Promise<DecodeResult>;
-
-export function decodeQRFile(
-  input:
-    | File
-    | Blob
-    | ImageData
-    | ImageBitmap
-    | HTMLImageElement
-    | HTMLCanvasElement
-    | OffscreenCanvas
-    | { width: number; height: number; data: Uint8ClampedArray | Uint8Array | number[] },
-  options?: ReaderOptions
-): Promise<DecodeResult>;

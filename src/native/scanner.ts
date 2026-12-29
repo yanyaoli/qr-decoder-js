@@ -14,14 +14,14 @@ export function scanMatrix(image: BitMatrix, soft: boolean, step = 1): Payload |
       const sampled = extract(image, location, false, true);
       if (!sampled) continue;
       const result = decode(sampled.matrix);
-      if (result) return result;
+      if (result) return { ...result, location };
       // Version 7+ has interior alignment marks and a checked version field.
       if (!gridTried && location.dimension >= 45) {
         gridTried = true;
         const corrected = resampleGrid(image, location.dimension, sampled.mappingFunction);
         if (corrected) {
           const recovered = decode(corrected);
-          if (recovered) return recovered;
+          if (recovered) return { ...recovered, location };
         }
       }
     } catch {
@@ -41,9 +41,22 @@ export function scanMatrix(image: BitMatrix, soft: boolean, step = 1): Payload |
             const adjusted = { ...location, [point]: { ...location[point], [axis]: location[point][axis] + direction * offset * moduleSize } };
             try {
               const sampled = extract(image, adjusted, true);
+              if (!sampled) {
+                previous = null;
+                break;
+              }
               const result = decode(sampled.matrix, sampled.confidence);
-              if (result && previous && result.version === previous.version && result.bytes.length === previous.bytes.length &&
-                  result.bytes.every((byte, i) => byte === previous.bytes[i]) && JSON.stringify(result.chunks) === JSON.stringify(previous.chunks)) return result;
+              const prev = previous;
+              if (
+                result &&
+                prev &&
+                result.version === prev.version &&
+                result.bytes.length === prev.bytes.length &&
+                result.bytes.every((byte, i) => byte === prev.bytes[i]) &&
+                JSON.stringify(result.chunks) === JSON.stringify(prev.chunks)
+              ) {
+                return { ...result, location: adjusted };
+              }
               previous = result;
             } catch { previous = null; }
             if (!previous) break;

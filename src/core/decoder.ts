@@ -4,7 +4,8 @@
 
 import { scanBlueInk, scanBlueRegion, scanStretchedInk } from './live.js';
 import { scanQR } from '../native/scanner.js';
-import type { ReaderOptions } from '../types.js';
+import type { DecodeInput, DecodeResult, ImageDataInput, QRLocation, QRPoint, ReaderOptions } from '../types.js';
+import type { Payload } from '../native/bitstream.js';
 import {
   generatePreprocessVariants,
   sharpenImageData,
@@ -20,12 +21,33 @@ import {
   grayToImageData,
   enlargeSmallColorCode,
   downscaleImageData,
+  type ImageDataLike,
 } from './preprocess.js';
 import { decodeChunks } from './encoding.js';
 
 const MODES = ['fast', 'live', 'balanced', 'aggressive'];
 const LARGE_IMAGE_PIXELS = 2_500_000;
-const ABORTED_RESULT = { success: false, error: 'Decode aborted' };
+const ABORTED_RESULT: DecodeResult = { success: false, error: 'Decode aborted' };
+
+type PointMapper = (point: QRPoint) => QRPoint;
+
+interface DecodeAttempt {
+  data: ImageDataLike;
+  label: string;
+  mapPoint?: PointMapper;
+}
+
+function mapLocation(location: QRLocation | undefined, mapPoint?: PointMapper): QRLocation | undefined {
+  if (!location) return undefined;
+  if (!mapPoint) return location;
+  return {
+    topLeft: mapPoint(location.topLeft),
+    topRight: mapPoint(location.topRight),
+    bottomLeft: mapPoint(location.bottomLeft),
+    alignmentPattern: mapPoint(location.alignmentPattern),
+    dimension: location.dimension,
+  };
+}
 
 /**
  * Decode a QR code from ImageData.
@@ -40,7 +62,10 @@ const ABORTED_RESULT = { success: false, error: 'Decode aborted' };
  *     Otsu, adaptive-binary, and inverted variants.
  * @returns {Promise<import('../types').DecodeResult>}
  */
-export async function decodeQRImageData(imageData, options: ReaderOptions = {}) {
+export async function decodeQRImageData(
+  imageData: ImageDataInput,
+  options: ReaderOptions = {}
+): Promise<DecodeResult> {
   if (
     !imageData ||
     !Number.isInteger(imageData.width) || imageData.width <= 0 ||
@@ -61,18 +86,23 @@ export async function decodeQRImageData(imageData, options: ReaderOptions = {}) 
   const step = effectiveMode === 'live' && Math.min(width, height) >= 640 ? 3 : 1;
   const isLargeImage = width * height > LARGE_IMAGE_PIXELS;
 
-  let hit = null;
+  let hit: Payload | null = null;
   let successVersion = 'original';
-  let attemptTarget = imageData;
+  let attemptTarget: ImageDataInput = imageData;
+  let hitMapper: PointMapper | undefined;
+  let baseScaleMapper: PointMapper | undefined;
 
   if (isLargeImage) {
     // Fast path for high-megapixel photos: avoid running full-frame rescue passes
     // on 10MP+ buffers before trying a 1280px copy and 480px local crops.
     const scaled = downscaleImageData(imageData, 1280);
     attemptTarget = scaled;
-    const scaledPixels = scaled.data instanceof Uint8ClampedArray ? scaled.data : new Uint8ClampedArray(scaled.data);
-    hit = scanQR(scaledPixels, scaled.width, scaled.height, invert, false, effectiveMode === 'live' ? 2 : 1);
+    const scaleX = width / scaled.width;
+    const scaleY = height / scaled.height;
+    baseScaleMapper = (p) => ({ x: p.x * scaleX, y: p.y * scaleY });
+    hit = scanQR(scaled.data, scaled.width, scaled.height, invert, false, effectiveMode === 'live' ? 2 : 1);
     successVersion = 'downscaled-original';
+    hitMapper = baseScaleMapper;
 
     if (!hit && effectiveMode !== 'fast') {
       if (aborted()) return ABORTED_RESULT;
@@ -81,22 +111,26 @@ export async function decodeQRImageData(imageData, options: ReaderOptions = {}) 
         hit = scanBlueRegion(imageData, center);
         if (hit) {
           successVersion = 'blue-region';
+          hitMapper = undefined;
           break;
         }
       }
       if (!hit && !aborted()) {
         hit = scanBlueInk(scaled);
         successVersion = 'downscaled-adaptive-binary-blue-enhanced';
+        hitMapper = baseScaleMapper;
       }
       if (!hit && !aborted()) {
         hit = scanStretchedInk(scaled);
         successVersion = 'downscaled-otsu-binary-blue-enhanced-stretched';
+        hitMapper = baseScaleMapper;
       }
     }
 
     if (!hit && !aborted()) {
       hit = scanQR(pixels, width, height, invert, false, step);
       successVersion = 'original';
+      hitMapper = undefined;
     }
   } else {
     hit = scanQR(pixels, width, height, invert, false, step);
@@ -109,12 +143,20 @@ export async function decodeQRImageData(imageData, options: ReaderOptions = {}) 
       successVersion = 'adaptive-binary-blue-enhanced';
       if (!hit && !aborted() && Math.max(width, height) <= 350) {
         const enlarged = enlargeSmallColorCode(imageData);
-        if (enlarged) hit = scanQR(enlarged.data, enlarged.width, enlarged.height, invert, true);
+        if (enlarged) {
+          hit = scanQR(enlarged.data, enlarged.width, enlarged.height, invert, true);
+          if (hit) {
+            const scaleX = width / enlarged.width;
+            const scaleY = height / enlarged.height;
+            hitMapper = (p) => ({ x: p.x * scaleX, y: p.y * scaleY });
+          }
+        }
         successVersion = 'small-color-upscaled';
       }
       if (!hit && !aborted() && Math.min(width, height) > 960) {
         hit = scanStretchedInk(imageData);
         successVersion = 'otsu-binary-blue-enhanced-stretched';
+        hitMapper = undefined;
       }
       if (!hit && !aborted()) {
         for (const center of [0.5, 0.6, 0.4]) {
@@ -122,6 +164,7 @@ export async function decodeQRImageData(imageData, options: ReaderOptions = {}) 
           hit = scanBlueRegion(imageData, center);
           if (hit) {
             successVersion = 'blue-region';
+            hitMapper = undefined;
             break;
           }
         }
@@ -136,11 +179,16 @@ export async function decodeQRImageData(imageData, options: ReaderOptions = {}) 
     for (const ver of attempts) {
       if (aborted()) return ABORTED_RESULT;
       try {
-        const variant = ver.data.data instanceof Uint8ClampedArray
-          ? ver.data.data : new Uint8ClampedArray(ver.data.data);
-        hit = scanQR(variant, ver.data.width, ver.data.height, invert);
+        hit = scanQR(ver.data.data, ver.data.width, ver.data.height, invert);
         if (hit) {
           successVersion = isLargeImage ? `downscaled-${ver.label}` : ver.label;
+          if (baseScaleMapper && ver.mapPoint) {
+            const inner = ver.mapPoint;
+            const outer = baseScaleMapper;
+            hitMapper = (p) => outer(inner(p));
+          } else {
+            hitMapper = ver.mapPoint ?? baseScaleMapper;
+          }
           break;
         }
       } catch (e) {
@@ -155,6 +203,7 @@ export async function decodeQRImageData(imageData, options: ReaderOptions = {}) 
 
   try {
     const result = decodeChunks(hit.chunks, characterSet);
+    const location = mapLocation(hit.location, hitMapper);
     return {
       success: true,
       text: result.text,
@@ -162,24 +211,26 @@ export async function decodeQRImageData(imageData, options: ReaderOptions = {}) 
       detectedEncoding: result.detectedEncoding,
       rawBytes: new Uint8Array(hit.bytes),
       qrVersion: hit.version,
+      ...(location ? { location } : {}),
       version: successVersion,
     };
   } catch (e) {
-    return { success: false, error: `Unable to decode QR text: ${e.message}` };
+    const message = e instanceof Error ? e.message : String(e);
+    return { success: false, error: `Unable to decode QR text: ${message}` };
   }
 }
 
 /**
  * Build an ordered list of decode attempts lazily.
- *
- * @param {ImageData} imageData
- * @param {'balanced'|'aggressive'} mode
- * @yields {{ data: ImageData, label: string }}
  */
-function* buildDecodeAttempts(imageData, mode = 'balanced', tryInvert = true) {
+function* buildDecodeAttempts(
+  imageData: ImageDataInput,
+  mode: 'balanced' | 'aggressive' = 'balanced',
+  tryInvert = true
+): Generator<DecodeAttempt> {
   const { width, height } = imageData;
 
-  // Stage 2: high-efficiency color/blue-ink rescue channels (contrast-stretched 2*R-B and red-channel)
+  // Stage 2: high-efficiency color rescue channels (2*R-B, red, min-channel, and stretched variants)
   const preprocessVariants = generatePreprocessVariants(imageData);
   for (const variant of preprocessVariants) {
     yield { data: variant.data, label: variant.label };
@@ -198,7 +249,7 @@ function* buildDecodeAttempts(imageData, mode = 'balanced', tryInvert = true) {
   // Try inexpensive threshold variants before the geometric rescue passes.
   // These often resolve colored and low-contrast codes without shearing or cropping.
   if (mode === 'aggressive') {
-    const sources = [
+    const sources: Array<{ data: ImageDataInput; label: string }> = [
       { data: imageData, label: 'gray' },
       ...preprocessVariants.map((variant) => ({ data: variant.data, label: variant.label })),
     ];
@@ -207,7 +258,7 @@ function* buildDecodeAttempts(imageData, mode = 'balanced', tryInvert = true) {
       yield { data: grayToImageData(toOtsuBinary(gray, width, height), width, height), label: `otsu-binary-${source.label}` };
       yield { data: grayToImageData(toAdaptiveBinary(gray, width, height), width, height), label: `adaptive-binary-${source.label}` };
     }
-    const rescueSources = [
+    const rescueSources: Array<{ data: ImageDataInput; label: string }> = [
       { data: imageData, label: '' },
       ...preprocessVariants.map((variant) => ({ data: variant.data, label: `${variant.label}-` })),
     ];
@@ -230,18 +281,24 @@ function* buildDecodeAttempts(imageData, mode = 'balanced', tryInvert = true) {
     { sx: -0.35, sy: 0, label: 'tilt-yaw-left' },
   ];
   for (const variant of generateShearVariants(redVariant ? redVariant.data : imageData, fastShearAngles)) {
-    yield { data: variant.data, label: `${variant.label}-red` };
+    yield { data: variant.data, label: `${variant.label}-red`, mapPoint: variant.mapPoint };
   }
 
   // Stage 6: Center crop for distant QR codes in large frames (>= 380px)
   if (width >= 380 && height >= 380) {
-    const cropped = centerCrop(imageData, 0.6);
+    const ratio = 0.6;
+    const cropW = Math.round(width * ratio);
+    const cropH = Math.round(height * ratio);
+    const startX = Math.round((width - cropW) / 2);
+    const startY = Math.round((height - cropH) / 2);
+    const cropMapper: PointMapper = (p) => ({ x: p.x + startX, y: p.y + startY });
+    const cropped = centerCrop(imageData, ratio);
     const croppedVariants = generatePreprocessVariants(cropped);
     const croppedRed = croppedVariants.find((variant) => variant.label === 'red-stretched') ||
       croppedVariants.find((variant) => variant.label === 'red-channel');
     if (croppedRed) {
-      yield { data: croppedRed.data, label: 'center-crop-red' };
-      yield { data: sharpenImageData(croppedRed.data, 1.2), label: 'center-crop-sharpen-red' };
+      yield { data: croppedRed.data, label: 'center-crop-red', mapPoint: cropMapper };
+      yield { data: sharpenImageData(croppedRed.data, 1.2), label: 'center-crop-sharpen-red', mapPoint: cropMapper };
     }
   }
 
@@ -249,11 +306,13 @@ function* buildDecodeAttempts(imageData, mode = 'balanced', tryInvert = true) {
 
   // Stage 7: Full 6-direction tilt shear on original image
   for (const variant of generateShearVariants(imageData)) {
-    yield { data: variant.data, label: variant.label };
+    yield { data: variant.data, label: variant.label, mapPoint: variant.mapPoint };
   }
 
   // Stage 8: Pad each color-rescue channel so edge-cropped codes regain a quiet zone.
-  const quietZoneSources = [
+  const quietPad = Math.max(24, Math.round(Math.min(width, height) * 0.15));
+  const quietMapper: PointMapper = (p) => ({ x: p.x - quietPad, y: p.y - quietPad });
+  const quietZoneSources: Array<{ data: ImageDataInput; label: string }> = [
     { data: imageData, label: 'quiet-zone' },
     ...preprocessVariants.map((variant) => ({
       data: variant.data,
@@ -263,11 +322,11 @@ function* buildDecodeAttempts(imageData, mode = 'balanced', tryInvert = true) {
   for (const source of quietZoneSources) {
     const padded = addQuietZone(source.data);
     if (padded) {
-      yield { data: padded, label: source.label };
+      yield { data: padded, label: source.label, mapPoint: quietMapper };
     }
   }
 
-  const binarySources = [
+  const binarySources: Array<{ data: ImageDataInput; label: string }> = [
     { data: imageData, label: 'gray' },
     ...preprocessVariants.map((variant) => ({
       data: variant.data,
@@ -288,7 +347,7 @@ function* buildDecodeAttempts(imageData, mode = 'balanced', tryInvert = true) {
  * @param {object} [options]
  * @returns {Promise<import('../types').DecodeResult>}
  */
-export async function decodeQRFile(input, options: ReaderOptions = {}) {
+export async function decodeQRFile(input: DecodeInput, options: ReaderOptions = {}): Promise<DecodeResult> {
   if (options.signal?.aborted) return ABORTED_RESULT;
   const imgData = await toImageData(input);
   if (options.signal?.aborted) return ABORTED_RESULT;
@@ -297,15 +356,19 @@ export async function decodeQRFile(input, options: ReaderOptions = {}) {
 }
 
 /** Convert input types into a single ImageData. */
-async function toImageData(input) {
+async function toImageData(input: DecodeInput): Promise<ImageDataInput> {
   if (typeof ImageData !== 'undefined' && input instanceof ImageData) return input;
   if (
     input &&
+    typeof input === 'object' &&
+    'width' in input &&
+    'height' in input &&
+    'data' in input &&
     typeof input.width === 'number' &&
     typeof input.height === 'number' &&
     input.data
   ) {
-    return input;
+    return input as ImageDataInput;
   }
 
   if (typeof ImageBitmap !== 'undefined' && input instanceof ImageBitmap) {
@@ -319,10 +382,12 @@ async function toImageData(input) {
   }
   if (typeof HTMLCanvasElement !== 'undefined' && input instanceof HTMLCanvasElement) {
     const ctx = input.getContext('2d');
+    if (!ctx) throw new Error('2D canvas context is unavailable');
     return ctx.getImageData(0, 0, input.width, input.height);
   }
   if (typeof OffscreenCanvas !== 'undefined' && input instanceof OffscreenCanvas) {
     const ctx = input.getContext('2d');
+    if (!ctx) throw new Error('2D canvas context is unavailable');
     return ctx.getImageData(0, 0, input.width, input.height);
   }
 
@@ -335,24 +400,24 @@ async function toImageData(input) {
   );
 }
 
-function waitForImageLoad(img) {
+function waitForImageLoad(img: HTMLImageElement): Promise<void> {
   if (typeof img.decode === 'function') {
-    return img.decode().catch(() => new Promise((resolve, reject) => {
+    return img.decode().catch(() => new Promise<void>((resolve, reject) => {
       if (img.complete && (img.naturalWidth || img.width) > 0) {
-        resolve(undefined);
+        resolve();
         return;
       }
-      img.addEventListener('load', () => resolve(undefined), { once: true });
+      img.addEventListener('load', () => resolve(), { once: true });
       img.addEventListener('error', () => reject(new Error('Failed to load image element')), { once: true });
     }));
   }
-  return new Promise((resolve, reject) => {
-    img.addEventListener('load', () => resolve(undefined), { once: true });
+  return new Promise<void>((resolve, reject) => {
+    img.addEventListener('load', () => resolve(), { once: true });
     img.addEventListener('error', () => reject(new Error('Failed to load image element')), { once: true });
   });
 }
 
-function imageDataFromBitmap(bitmap) {
+function imageDataFromBitmap(bitmap: ImageBitmap): ImageData {
   const width = bitmap.width;
   const height = bitmap.height;
   if (!width || !height) {
@@ -379,7 +444,7 @@ function imageDataFromBitmap(bitmap) {
   throw new Error('Canvas API is unavailable in this environment');
 }
 
-function imageDataFromElement(img) {
+function imageDataFromElement(img: HTMLImageElement): ImageData {
   const width = img.naturalWidth || img.width;
   const height = img.naturalHeight || img.height;
   if (!width || !height) {
@@ -389,11 +454,12 @@ function imageDataFromElement(img) {
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new Error('2D canvas context is unavailable');
   ctx.drawImage(img, 0, 0);
   return ctx.getImageData(0, 0, canvas.width, canvas.height);
 }
 
-async function imageDataFromBlob(blob) {
+async function imageDataFromBlob(blob: Blob): Promise<ImageData> {
   // Prefer createImageBitmap + OffscreenCanvas so decodeQRFile(Blob/File) works inside Web Workers.
   if (
     typeof createImageBitmap === 'function' &&

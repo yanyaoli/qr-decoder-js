@@ -1,3 +1,5 @@
+import type { QRLocation } from './locator.js';
+
 export interface Segment {
   type: 'numeric' | 'alphanumeric' | 'byte' | 'kanji' | 'eci';
   text?: string;
@@ -10,6 +12,7 @@ export interface Payload {
   bytes: number[];
   chunks: Segment[];
   version: number;
+  location?: QRLocation;
 }
 
 class Bits {

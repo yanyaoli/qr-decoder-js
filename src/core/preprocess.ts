@@ -2,17 +2,36 @@
 // sharpening, CLAHE, center-zoom, Otsu binarization, and perspective tilt shear compensation.
 // Rescues colored, blue-ink, low-contrast, blurred, distant, inverted, and tilted QR codes.
 
+import type { ImageDataInput, QRPoint } from '../types.js';
+
+export interface ImageDataLike {
+  width: number;
+  height: number;
+  data: Uint8ClampedArray;
+}
+
+export interface PreprocessVariant {
+  data: ImageDataLike;
+  label: string;
+}
+
+export interface ShearVariant extends PreprocessVariant {
+  mapPoint: (point: QRPoint) => QRPoint;
+}
+
+export interface ShearAngle {
+  sx: number;
+  sy: number;
+  label: string;
+}
+
 // ImageData creation and geometric transforms
 
 /**
  * Safe factory for ImageData or ImageData-compatible pixel container.
  * Compatible with Browser DOM, Web Workers, OffscreenCanvas, and headless environments.
- *
- * @param {number} width
- * @param {number} height
- * @returns {ImageData}
  */
-export function createImageData(width, height) {
+export function createImageData(width: number, height: number): ImageDataLike {
   if (typeof ImageData !== 'undefined') {
     try {
       return new ImageData(width, height);
@@ -72,10 +91,11 @@ function resizePlane(source: Uint8Array | Uint8ClampedArray, width: number, heig
 }
 
 /** Downscale an ImageData buffer with bilinear sampling while preserving aspect ratio. */
-export function downscaleImageData(imageData, maxEdge = 1280) {
+export function downscaleImageData(imageData: ImageDataInput, maxEdge = 1280): ImageDataLike {
   const { width, height, data } = imageData;
+  const pixels = data instanceof Uint8ClampedArray ? data : new Uint8ClampedArray(data);
   const longest = Math.max(width, height);
-  if (longest <= maxEdge) return imageData;
+  if (longest <= maxEdge) return { width, height, data: pixels };
 
   const scale = maxEdge / longest;
   const outW = Math.max(1, Math.round(width * scale));
@@ -122,7 +142,7 @@ export function downscaleImageData(imageData, maxEdge = 1280) {
 }
 
 /** Enlarge small colored codes before and after adaptive thresholding. */
-export function enlargeSmallColorCode(imageData) {
+export function enlargeSmallColorCode(imageData: ImageDataInput): ImageDataLike | null {
   const { data, width, height } = imageData;
   const evenRound = (value: number) => value % 1 === 0.5 ? Math.round(value / 2) * 2 : Math.round(value);
   const w = evenRound(width * 1.5), h = evenRound(height * 1.5);
@@ -151,7 +171,7 @@ export function enlargeSmallColorCode(imageData) {
  * @param {number} height
  * @returns {HTMLCanvasElement|OffscreenCanvas|null}
  */
-function createCanvas(width, height) {
+function createCanvas(width: number, height: number): HTMLCanvasElement | OffscreenCanvas | null {
   if (typeof OffscreenCanvas !== 'undefined') {
     return new OffscreenCanvas(width, height);
   }
@@ -176,7 +196,7 @@ function createCanvas(width, height) {
  * @param {ImageData} imageData
  * @returns {{ data: ImageData, label: string }[]}
  */
-export function generatePreprocessVariants(imageData) {
+export function generatePreprocessVariants(imageData: ImageDataInput): PreprocessVariant[] {
   const { data, width, height } = imageData;
   const n = data.length;
 
@@ -184,6 +204,8 @@ export function generatePreprocessVariants(imageData) {
   const dRawRed = rawRed.data;
   const rawBlueEnhanced = createImageData(width, height);
   const dRawBlueEnhanced = rawBlueEnhanced.data;
+  const stretchedMinChannel = createImageData(width, height);
+  const dStretchedMinChannel = stretchedMinChannel.data;
   const stretchedRed = createImageData(width, height);
   const dStretchedRed = stretchedRed.data;
   const stretchedBlueEnhanced = createImageData(width, height);
@@ -192,18 +214,25 @@ export function generatePreprocessVariants(imageData) {
   // Pass 1: find min and max for contrast stretching
   let minR = 255, maxR = 0;
   let minDiff = 500, maxDiff = -500;
+  let loMin = 255, hiMin = 0;
   const diffs = new Int16Array(width * height);
+  const minChannels = new Uint8Array(width * height);
 
   for (let i = 0, p = 0; i < n; i += 4, p++) {
     const r = data[i];
+    const g = data[i + 1];
     const b = data[i + 2];
     const d = 2 * r - b;
+    const minC = Math.min(r, g, b);
     diffs[p] = d;
+    minChannels[p] = minC;
 
     if (r < minR) minR = r;
     if (r > maxR) maxR = r;
     if (d < minDiff) minDiff = d;
     if (d > maxDiff) maxDiff = d;
+    if (minC < loMin) loMin = minC;
+    if (minC > hiMin) hiMin = minC;
   }
 
   // Range normalization factor
@@ -212,6 +241,9 @@ export function generatePreprocessVariants(imageData) {
 
   const rangeDiff = maxDiff - minDiff > 15 ? maxDiff - minDiff : 255;
   const baseDiff = maxDiff - minDiff > 15 ? minDiff : 0;
+
+  const rangeMin = hiMin - loMin > 15 ? hiMin - loMin : 255;
+  const baseMin = hiMin - loMin > 15 ? loMin : 0;
 
   for (let p = 0, i = 0; i < n; i += 4, p++) {
     const a = data[i + 3] || 255;
@@ -227,6 +259,12 @@ export function generatePreprocessVariants(imageData) {
     dRawBlueEnhanced[i + 1] = rawBlueValue;
     dRawBlueEnhanced[i + 2] = rawBlueValue;
     dRawBlueEnhanced[i + 3] = a;
+
+    const valMin = Math.max(0, Math.min(255, Math.round(((minChannels[p] - baseMin) * 255) / rangeMin)));
+    dStretchedMinChannel[i] = valMin;
+    dStretchedMinChannel[i + 1] = valMin;
+    dStretchedMinChannel[i + 2] = valMin;
+    dStretchedMinChannel[i + 3] = a;
 
     const valR = Math.max(0, Math.min(255, Math.round(((rawRedValue - baseR) * 255) / rangeR)));
     dStretchedRed[i] = valR;
@@ -245,6 +283,7 @@ export function generatePreprocessVariants(imageData) {
   return [
     { data: rawBlueEnhanced, label: 'blue-enhanced' },
     { data: rawRed, label: 'red-channel' },
+    { data: stretchedMinChannel, label: 'min-channel-stretched' },
     { data: stretchedBlueEnhanced, label: 'blue-enhanced-stretched' },
     { data: stretchedRed, label: 'red-stretched' },
   ];
@@ -260,7 +299,7 @@ export function generatePreprocessVariants(imageData) {
  * @param {number} [amount=1.2]
  * @returns {ImageData}
  */
-export function sharpenImageData(imageData, amount = 1.2) {
+export function sharpenImageData(imageData: ImageDataInput, amount = 1.2): ImageDataLike {
   const { width, height, data } = imageData;
   const out = createImageData(width, height);
   const oData = out.data;
@@ -295,7 +334,7 @@ export function sharpenImageData(imageData, amount = 1.2) {
  * @param {ImageData} imageData
  * @returns {{ data: ImageData, label: string }[]}
  */
-export function generateCLAHEVariants(imageData) {
+export function generateCLAHEVariants(imageData: ImageDataInput): PreprocessVariant[] {
   const { width, height, data } = imageData;
 
   // Red plane extraction (ultra effective for faint/blurry blue QR codes)
@@ -324,7 +363,7 @@ export function generateCLAHEVariants(imageData) {
  * @param {number} [ratio=0.6]
  * @returns {ImageData}
  */
-export function centerCrop(imageData, ratio = 0.6) {
+export function centerCrop(imageData: ImageDataInput, ratio = 0.6): ImageDataLike {
   const { width, height, data } = imageData;
   const cropW = Math.round(width * ratio);
   const cropH = Math.round(height * ratio);
@@ -357,8 +396,8 @@ export function centerCrop(imageData, ratio = 0.6) {
  * @returns {{ data: ImageData, label: string }[]}
  */
 export function generateShearVariants(
-  srcImageData,
-  shearAngles = [
+  srcImageData: ImageDataInput,
+  shearAngles: ShearAngle[] = [
     { sx: 0, sy: 0.35, label: 'tilt-pitch-down' },
     { sx: 0, sy: -0.35, label: 'tilt-pitch-up' },
     { sx: 0.35, sy: 0, label: 'tilt-yaw-right' },
@@ -366,23 +405,45 @@ export function generateShearVariants(
     { sx: 0.25, sy: 0.25, label: 'tilt-diagonal' },
     { sx: -0.25, sy: -0.25, label: 'tilt-diagonal-rev' },
   ]
-) {
+): ShearVariant[] {
   const { width, height, data } = srcImageData;
+  const pixels = data instanceof Uint8ClampedArray ? data : new Uint8ClampedArray(data);
+  const cx = width / 2;
+  const cy = height / 2;
+  const makeInverseMapper = (outW: number, outH: number, sx: number, sy: number) => {
+    const ocx = outW / 2;
+    const ocy = outH / 2;
+    const det = 1 - sx * sy;
+    return (point: QRPoint): QRPoint => {
+      if (Math.abs(det) < 0.001) return point;
+      const xOff = point.x - ocx;
+      const yOff = point.y - ocy;
+      return {
+        x: (xOff - sx * yOff) / det + cx,
+        y: (-sy * xOff + yOff) / det + cy,
+      };
+    };
+  };
+
   const source = createCanvas(width, height);
 
   if (source) {
-    const sourceCtx = source.getContext('2d');
+    const sourceCtx = source.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
     if (sourceCtx) {
-      sourceCtx.putImageData(srcImageData, 0, 0);
+      const clampedInput = typeof ImageData !== 'undefined' && srcImageData instanceof ImageData
+        ? srcImageData
+        : createImageData(width, height);
+      if (clampedInput !== srcImageData) clampedInput.data.set(pixels);
+      sourceCtx.putImageData(clampedInput as ImageData, 0, 0);
 
       const pad = Math.round(Math.max(width, height) * 0.2);
       const outW = width + pad * 2;
       const outH = height + pad * 2;
       const out = createCanvas(outW, outH);
       if (out) {
-        const ctx = out.getContext('2d', { willReadFrequently: true });
+        const ctx = out.getContext('2d', { willReadFrequently: true }) as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
         if (ctx) {
-          const variants = [];
+          const variants: ShearVariant[] = [];
           for (const { sx, sy, label } of shearAngles) {
             ctx.setTransform(1, 0, 0, 1, 0, 0);
             ctx.fillStyle = '#FFFFFF';
@@ -390,11 +451,12 @@ export function generateShearVariants(
 
             ctx.translate(outW / 2, outH / 2);
             ctx.transform(1, sy, sx, 1, 0, 0);
-            ctx.drawImage(source, -width / 2, -height / 2);
+            ctx.drawImage(source as CanvasImageSource, -width / 2, -height / 2);
 
             variants.push({
               data: ctx.getImageData(0, 0, outW, outH),
               label: `shear-${label}`,
+              mapPoint: makeInverseMapper(outW, outH, sx, sy),
             });
           }
           return variants;
@@ -404,7 +466,7 @@ export function generateShearVariants(
   }
 
   // CPU fallback when Canvas is unavailable
-  const variants = [];
+  const variants: ShearVariant[] = [];
   for (const { sx, sy, label } of shearAngles) {
     const padX = Math.round(height * Math.abs(sx) * 0.6 + 10);
     const padY = Math.round(width * Math.abs(sy) * 0.6 + 10);
@@ -414,8 +476,6 @@ export function generateShearVariants(
     const oData = out.data;
     oData.fill(255);
 
-    const cx = width / 2;
-    const cy = height / 2;
     const ocx = outW / 2;
     const ocy = outH / 2;
     const det = 1 - sx * sy;
@@ -431,14 +491,18 @@ export function generateShearVariants(
         if (srcX >= 0 && srcX < width && srcY >= 0 && srcY < height) {
           const s = (srcY * width + srcX) * 4;
           const d = (dy * outW + dx) * 4;
-          oData[d] = data[s];
-          oData[d + 1] = data[s + 1];
-          oData[d + 2] = data[s + 2];
+          oData[d] = pixels[s];
+          oData[d + 1] = pixels[s + 1];
+          oData[d + 2] = pixels[s + 2];
           oData[d + 3] = 255;
         }
       }
     }
-    variants.push({ data: out, label: `shear-${label}` });
+    variants.push({
+      data: out,
+      label: `shear-${label}`,
+      mapPoint: makeInverseMapper(outW, outH, sx, sy),
+    });
   }
 
   return variants;
@@ -454,7 +518,7 @@ export function generateShearVariants(
  * @param {number} [borderRatio=0.15]
  * @returns {ImageData|null}
  */
-export function addQuietZone(imageData, borderRatio = 0.15) {
+export function addQuietZone(imageData: ImageDataInput, borderRatio = 0.15): ImageDataLike {
   const { width, height, data } = imageData;
   const pad = Math.max(24, Math.round(Math.min(width, height) * borderRatio));
   const outW = width + pad * 2;
@@ -481,7 +545,7 @@ export function addQuietZone(imageData, borderRatio = 0.15) {
  * @param {ImageData} imageData
  * @returns {{ data: ImageData, label: string }}
  */
-export function generateInvertedVariant(imageData) {
+export function generateInvertedVariant(imageData: ImageDataInput): PreprocessVariant {
   const { data, width, height } = imageData;
   const inv = createImageData(width, height);
   const dInv = inv.data;
@@ -512,7 +576,7 @@ export function generateInvertedVariant(imageData) {
  * @param {number} [threshold=135]
  * @returns {{ data: ImageData, label: string }[]}
  */
-export function generateDotMatrixFixVariants(imageData, threshold = 135) {
+export function generateDotMatrixFixVariants(imageData: ImageDataInput, threshold = 135): PreprocessVariant[] {
   const { data, width, height } = imageData;
   const size = width * height;
   const dark = new Uint8Array(size);
@@ -569,7 +633,7 @@ export function generateDotMatrixFixVariants(imageData, threshold = 135) {
  * @param {ImageData} imgData
  * @returns {Uint8ClampedArray}
  */
-export function toGray(imgData) {
+export function toGray(imgData: ImageDataInput): Uint8ClampedArray {
   const { data, width, height } = imgData;
   const gray = new Uint8ClampedArray(width * height);
   for (let i = 0, j = 0; i < data.length; i += 4, j++) {
@@ -586,7 +650,7 @@ export function toGray(imgData) {
  * @param {number} height
  * @returns {ImageData}
  */
-export function grayToImageData(gray, width, height) {
+export function grayToImageData(gray: Uint8Array | Uint8ClampedArray, width: number, height: number): ImageDataLike {
   const imgData = createImageData(width, height);
   const rgba = imgData.data;
   for (let i = 0, j = 0; i < gray.length; i++, j += 4) {
@@ -607,7 +671,7 @@ export function grayToImageData(gray, width, height) {
  * @param {number} height
  * @returns {Uint8ClampedArray}
  */
-export function toOtsuBinary(gray, width, height) {
+export function toOtsuBinary(gray: Uint8Array | Uint8ClampedArray, width: number, height: number): Uint8ClampedArray {
   const total = gray.length;
   const hist = new Int32Array(256);
   for (let i = 0; i < total; i++) hist[gray[i]]++;
@@ -653,7 +717,7 @@ export function toOtsuBinary(gray, width, height) {
  * @param {number} [bias=0.15]
  * @returns {Uint8ClampedArray}
  */
-export function toAdaptiveBinary(gray, width, height, radius = 8, bias = 0.15) {
+export function toAdaptiveBinary(gray: Uint8Array | Uint8ClampedArray, width: number, height: number, radius = 8, bias = 0.15): Uint8ClampedArray {
   const stride = width + 1;
   const integral = new Int32Array((width + 1) * (height + 1));
   const out = new Uint8ClampedArray(gray.length);
@@ -701,7 +765,7 @@ export function toAdaptiveBinary(gray, width, height, radius = 8, bias = 0.15) {
  * @param {object} [opts]
  * @returns {Uint8ClampedArray}
  */
-export function toCLAHE(gray, width, height, opts: { clipLimit?: number; tileSize?: number } = {}) {
+export function toCLAHE(gray: Uint8Array | Uint8ClampedArray, width: number, height: number, opts: { clipLimit?: number; tileSize?: number } = {}): Uint8ClampedArray {
   const { clipLimit = 2.5, tileSize = 8 } = opts;
 
   const out = new Uint8ClampedArray(gray.length);

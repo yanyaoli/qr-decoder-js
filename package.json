@@ -5,7 +5,7 @@
   "type": "module",
   "main": "./dist/cjs/index.js",
   "module": "./dist/esm/index.js",
-  "types": "./dist/esm/types.d.ts",
+  "types": "./dist/esm/index.d.ts",
   "files": [
     "dist",
     "LICENSE",
@@ -14,10 +14,14 @@
   ],
   "exports": {
     ".": {
-      "types": "./dist/esm/types.d.ts",
-      "import": "./dist/esm/index.js",
-      "require": "./dist/cjs/index.js",
-      "default": "./dist/esm/index.js"
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
     },
     "./package.json": "./package.json"
   },

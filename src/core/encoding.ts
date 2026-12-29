@@ -1,6 +1,8 @@
 // Character encoding name normalization and multi-encoding fallback decoding.
 
-const encodingAliasMap = {
+import type { Segment } from '../native/bitstream.js';
+
+const encodingAliasMap: Record<string, string> = {
   // Simplified Chinese
   GB: 'gbk',
   GBK: 'gbk',
@@ -53,7 +55,7 @@ const encodingAliasMap = {
  * Normalize an encoding name into a label understood by TextDecoder.
  * Example: "GBK" -> "gbk", "Shift_JIS" -> "shift_jis".
  */
-export function normalizeEncoding(enc) {
+export function normalizeEncoding(enc?: string | null): string {
   if (!enc) return 'utf-8';
   let upper = String(enc).trim().toUpperCase();
   upper = upper.replace(/\(.*?\)/g, '').trim();
@@ -86,7 +88,7 @@ const TIEBREAK_PREFERENCE = [
   'windows-1252',
 ];
 
-function tiebreakRank(enc) {
+function tiebreakRank(enc: string): number {
   const idx = TIEBREAK_PREFERENCE.indexOf(enc);
   return idx === -1 ? TIEBREAK_PREFERENCE.length : idx;
 }
@@ -100,7 +102,7 @@ function tiebreakRank(enc) {
  * @param {string} text
  * @returns {number}
  */
-export function scoreText(text) {
+export function scoreText(text: string): number {
   if (!text) return -Infinity;
 
   // CJK unified ideographs + kana + hangul
@@ -156,7 +158,7 @@ export function decodeWithFallback(bytes: Uint8Array, detectedEncoding?: string)
   }
 
   const candidates = [normalizeEncoding(detectedEncoding), ...FALLBACK_ENCODINGS];
-  const unique = [];
+  const unique: string[] = [];
   for (const enc of candidates) {
     if (enc && !unique.includes(enc)) unique.push(enc);
   }
@@ -188,7 +190,7 @@ export function decodeWithFallback(bytes: Uint8Array, detectedEncoding?: string)
 }
 
 // Decode each byte segment separately: an ECI assignment applies to subsequent segments.
-const ECI_ENCODINGS = {
+const ECI_ENCODINGS: Record<number, string> = {
   3: 'iso-8859-1',
   4: 'iso-8859-2',
   5: 'iso-8859-3',
@@ -217,17 +219,18 @@ const ECI_ENCODINGS = {
   170: 'ascii',
 };
 
-export function decodeChunks(chunks, characterSet) {
-  let eci = null;
-  const encodings = [];
+export function decodeChunks(chunks: Segment[], characterSet?: string): { text: string; encoding: string; detectedEncoding: string | null } {
+  let eci: string | null = null;
+  const encodings: string[] = [];
   let text = '';
-  let guessed = null;
+  let guessed: string | null = null;
   for (const chunk of chunks) {
     if (chunk.type === 'eci') {
-      eci = ECI_ENCODINGS[chunk.assignmentNumber];
-      if (!eci) throw new Error(`Unsupported ECI assignment ${chunk.assignmentNumber}`);
+      const assignment = chunk.assignmentNumber;
+      eci = assignment !== undefined ? ECI_ENCODINGS[assignment] ?? null : null;
+      if (!eci) throw new Error(`Unsupported ECI assignment ${assignment}`);
     } else if (chunk.type === 'byte') {
-      const bytes = new Uint8Array(chunk.bytes);
+      const bytes = new Uint8Array(chunk.bytes ?? []);
       const declared = eci || characterSet;
       if (declared) {
         const encoding = eci === 'iso-8859-1' ? eci : normalizeEncoding(declared);
