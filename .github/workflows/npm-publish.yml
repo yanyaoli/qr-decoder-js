@@ -1,18 +1,41 @@
 name: Publish to npm
 
 on:
-  release:
-    types: [created]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version bump (patch, minor, major) or explicit semver (e.g. 1.0.11)'
+        required: true
+        default: 'patch'
+        type: string
+      notes:
+        description: 'Optional release notes (leave empty to auto-generate)'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: release-npm
+  cancel-in-progress: false
 
 jobs:
   publish-npm:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       id-token: write
 
     steps:
+      - name: Guard branch is main
+        run: |
+          if [ "$GITHUB_REF_NAME" != "main" ]; then
+            echo "Releases must be run from the main branch (got: $GITHUB_REF_NAME)"
+            exit 1
+          fi
+
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -26,6 +49,63 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Bump package version
+        id: bump
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          node <<'EOF'
+          const fs = require('node:fs');
+          const { execFileSync } = require('node:child_process');
+
+          const rawInput = (process.env.INPUT_VERSION || '').trim();
+          const pkgPath = 'package.json';
+          const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+          const current = pkg.version;
+
+          const baseMatch = /^(\d+)\.(\d+)\.(\d+)/.exec(current);
+          if (!baseMatch) {
+            throw new Error(`Current package.json version is not valid semver: ${current}`);
+          }
+          const [maj, min, pat] = baseMatch.slice(1).map(Number);
+
+          let next;
+          if (rawInput === 'patch') next = `${maj}.${min}.${pat + 1}`;
+          else if (rawInput === 'minor') next = `${maj}.${min + 1}.0`;
+          else if (rawInput === 'major') next = `${maj + 1}.0.0`;
+          else {
+            const cleaned = rawInput.startsWith('v') ? rawInput.slice(1) : rawInput;
+            if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(cleaned)) {
+              throw new Error(`Invalid version input: "${rawInput}" (use patch, minor, major, or semver like 1.0.11)`);
+            }
+            next = cleaned;
+          }
+
+          if (next === current) {
+            throw new Error(`Next version (${next}) matches current package.json version`);
+          }
+
+          const tag = `v${next}`;
+          let tagExists = false;
+          try {
+            execFileSync('git', ['rev-parse', '-q', '--verify', `refs/tags/${tag}`], { stdio: 'ignore' });
+            tagExists = true;
+          } catch {
+            tagExists = false;
+          }
+          if (tagExists) {
+            throw new Error(`Tag ${tag} already exists`);
+          }
+
+          pkg.version = next;
+          fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n');
+
+          if (process.env.GITHUB_OUTPUT) {
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${next}\ntag=${tag}\n`);
+          }
+          console.log(`Bumped version: ${current} -> ${next} (tag: ${tag})`);
+          EOF
+
       - name: Typecheck
         run: pnpm run typecheck
 
@@ -35,5 +115,83 @@ jobs:
       - name: Build package
         run: pnpm run build
 
+      - name: Commit version bump and push tag
+        env:
+          NEXT_VERSION: ${{ steps.bump.outputs.version }}
+          RELEASE_TAG: ${{ steps.bump.outputs.tag }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add package.json
+          git commit -m "release: ${NEXT_VERSION}"
+          git tag -a "${RELEASE_TAG}" -m "release: ${NEXT_VERSION}"
+          git push origin HEAD:main --follow-tags
+
       - name: Publish to npm
         run: pnpm publish --access public --provenance --no-git-checks
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.bump.outputs.tag }}
+          RELEASE_NOTES: ${{ inputs.notes }}
+          REPO: ${{ github.repository }}
+        run: |
+          node <<'EOF'
+          const fs = require('node:fs');
+          const { execFileSync } = require('node:child_process');
+
+          const tag = process.env.RELEASE_TAG;
+          const customNotes = (process.env.RELEASE_NOTES || '').trim();
+          const repo = process.env.REPO;
+          const outPath = '/tmp/release-notes.md';
+
+          if (customNotes) {
+            fs.writeFileSync(outPath, customNotes + '\n');
+            process.exit(0);
+          }
+
+          let prevTag = '';
+          try {
+            prevTag = execFileSync('git', ['describe', '--tags', '--abbrev=0', `${tag}^`], {
+              encoding: 'utf8',
+              stdio: ['ignore', 'pipe', 'ignore'],
+            }).trim();
+          } catch {
+            prevTag = '';
+          }
+
+          const range = prevTag ? `${prevTag}..${tag}^` : `${tag}^`;
+          const log = execFileSync('git', ['log', '--no-merges', '--format=%h\t%s', range], {
+            encoding: 'utf8',
+          }).trim();
+
+          const feats = [];
+          const fixes = [];
+          const others = [];
+          for (const line of log ? log.split('\n') : []) {
+            const tab = line.indexOf('\t');
+            if (tab === -1) continue;
+            const hash = line.slice(0, tab);
+            const subject = line.slice(tab + 1).trim();
+            if (!subject || /^release:/i.test(subject)) continue;
+            const item = `- ${subject} (${hash})`;
+            if (/^feat(\(.+\))?:/i.test(subject)) feats.push(item);
+            else if (/^fix(\(.+\))?:/i.test(subject)) fixes.push(item);
+            else others.push(item);
+          }
+
+          const sections = [];
+          if (feats.length || fixes.length || others.length) {
+            sections.push("## What's Changed");
+            if (feats.length) sections.push('### Features\n' + feats.join('\n'));
+            if (fixes.length) sections.push('### Fixes\n' + fixes.join('\n'));
+            if (others.length) sections.push('### Other Changes\n' + others.join('\n'));
+          }
+          if (prevTag && repo) {
+            sections.push(`**Full Changelog**: https://github.com/${repo}/compare/${prevTag}...${tag}`);
+          }
+
+          fs.writeFileSync(outPath, (sections.join('\n\n') || `Release ${tag}`) + '\n');
+          EOF
+          gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --notes-file /tmp/release-notes.md
