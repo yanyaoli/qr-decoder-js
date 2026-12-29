@@ -1,4 +1,3 @@
-// QR version data adapted from qcore (MIT); see LICENSE.qcore.
 export interface BlockSpec { parity: number; groups: Array<[number, number]> }
 export interface VersionSpec { alignment: number[]; blocks: Record<string, BlockSpec> }
 export const VERSIONS: VersionSpec[] = [

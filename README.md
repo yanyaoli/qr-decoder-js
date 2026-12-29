@@ -1,11 +1,13 @@
 # qr-decoder-js
 
-A browser QR code decoder written in TypeScript with no runtime dependencies.
+Dependency-free TypeScript QR code decoder for browsers and JavaScript runtimes.
 
-- Decode QR codes from files, images, canvases, or RGBA pixel data.
-- Support UTF-8, GBK/GB18030, ECI, and other browser-supported encodings.
-- Handle inverted, colored, distorted, and dot-matrix QR codes.
-- Export ES modules and CommonJS.
+[中文](README_ZH.md)
+
+- Decodes from `File`, `Blob`, images, canvases, `ImageData`, or raw RGBA pixel data.
+- Supports UTF-8, GBK/GB18030, Big5, Shift_JIS, EUC-JP, EUC-KR, ECI, and automatic encoding detection.
+- Handles inverted, colored/blue-ink, blurred, tilted, curved, dot-matrix, and edge-cropped QR codes.
+- Zero runtime dependencies; ships as both ESM and CommonJS.
 
 ## Install
 
@@ -16,21 +18,47 @@ npm install qr-decoder-js
 ## Usage
 
 ```js
-import { decodeQRFile } from 'qr-decoder-js';
+import { decodeQRFile, decodeQRImageData } from 'qr-decoder-js';
 
+// From File, Blob, HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, or ImageData
 const result = await decodeQRFile(file);
 if (result.success) {
   console.log(result.text, result.encoding, result.rawBytes);
 } else {
   console.error(result.error);
 }
+
+// From live camera frames (recommended in a Web Worker, short edge ~960px)
+const liveResult = await decodeQRImageData(frame, { mode: 'live' });
 ```
 
-`decodeQRFile` accepts a `File`, `Blob`, image, canvas, `ImageData`, or RGBA data object. Use `decodeQRImageData(imageData, options)` for pixel data directly. Both functions return a promise containing one result.
+## API
 
-For opaque camera frames use `decodeQRImageData(frame, { mode: "live" })`. This mode scans the original first, then tries blue ink, local regions and small symbols. Use a worker and supply the latest frame with a short edge around 960 pixels.
+### Functions
 
-Options include `mode` (`fast`, `live`, `balanced`, or `aggressive`, the default), `tryInvert`, and `characterSet` for byte segments without an ECI encoding. Unmarked encodings are otherwise guessed. `rawBytes` provides the decoded bytes when an explicit encoding is needed.
+- `decodeQRFile(input, options?)` — converts common browser image inputs to `ImageData` and decodes them (defaults to `mode: 'aggressive'`).
+- `decodeQRImageData(imageData, options?)` — decodes directly from `ImageData` or `{ width, height, data }`.
+
+### `ReaderOptions`
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `mode` | `'fast' \| 'live' \| 'balanced' \| 'aggressive'` | `'aggressive'` | Rescue depth: `fast` (original only), `live` (camera frames), `balanced` (color/sharpen/CLAHE/shear/crop), `aggressive` (all variants). |
+| `tryInvert` | `boolean` | `true` | Scan inverted (light-on-dark) images on miss. |
+| `characterSet` | `string` | — | Explicit charset for byte segments without an ECI marker (e.g. `'gbk'`, `'shift_jis'`). |
+
+### `DecodeResult`
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `success` | `boolean` | Whether a QR code was decoded. |
+| `text` | `string` | Decoded text content. |
+| `encoding` | `string` | Encoding label used (`'utf-8'`, `'gb18030'`, `'mixed'`, etc.). |
+| `detectedEncoding` | `string \| null` | Auto-detected encoding when guessed. |
+| `rawBytes` | `Uint8Array` | Raw QR payload bytes before text decoding. |
+| `qrVersion` | `number` | QR symbol version (1–40). |
+| `version` | `string` | Preprocessing stage that succeeded (e.g. `'original'`, `'clahe-red'`). |
+| `error` | `string` | Error message when decoding fails. |
 
 ## Development
 
@@ -38,9 +66,10 @@ Options include `mode` (`fast`, `live`, `balanced`, or `aggressive`, the default
 pnpm install
 pnpm test
 pnpm build
+pnpm typecheck
 pnpm build:demo
 ```
 
-## Attribution
+## License
 
-QR specification tables and small-image recovery techniques are adapted from qcore under the [MIT license](LICENSE.qcore). The project previously incorporated jsQR and retains its [Apache-2.0 license](LICENSE.jsQR).
+[MIT](LICENSE)

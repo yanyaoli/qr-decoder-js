@@ -8,10 +8,9 @@
   "types": "./dist/esm/types.d.ts",
   "files": [
     "dist",
+    "LICENSE",
     "README.md",
-    "README_ZH.md",
-    "LICENSE.jsQR",
-    "LICENSE.qcore"
+    "README_ZH.md"
   ],
   "exports": {
     ".": {

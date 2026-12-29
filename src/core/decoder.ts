@@ -22,10 +22,6 @@ import {
 } from './preprocess.js';
 import { decodeChunks } from './encoding.js';
 
-const DEFAULT_READER_OPTIONS = {
-  tryInvert: true,
-};
-
 const MODES = ['fast', 'live', 'balanced', 'aggressive'];
 
 /**
@@ -51,11 +47,9 @@ export async function decodeQRImageData(imageData, options: ReaderOptions = {}) 
     return { success: false, error: 'Invalid image data (expected ImageData or {width,height,data})' };
   }
 
-  const { mode = 'aggressive', ...readerOverrides } = options;
+  const { mode = 'aggressive', tryInvert = true, characterSet } = options;
   const effectiveMode = MODES.includes(mode) ? mode : 'balanced';
-  const readerOptions = { ...DEFAULT_READER_OPTIONS, ...readerOverrides };
-
-  const invert = readerOptions.tryInvert !== false;
+  const invert = tryInvert !== false;
   const { width, height, data } = imageData;
   const pixels = data instanceof Uint8ClampedArray ? data : new Uint8ClampedArray(data);
   const step = effectiveMode === 'live' && Math.min(width, height) >= 640 ? 3 : 1;
@@ -107,7 +101,7 @@ export async function decodeQRImageData(imageData, options: ReaderOptions = {}) 
   }
 
   try {
-    const result = decodeChunks(hit.chunks, options.characterSet);
+    const result = decodeChunks(hit.chunks, characterSet);
     return {
       success: true,
       text: result.text,
