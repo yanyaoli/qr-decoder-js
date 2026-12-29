@@ -20,7 +20,7 @@ npm install qr-decoder-js
 ```js
 import { decodeQRFile, decodeQRImageData } from 'qr-decoder-js';
 
-// From File, Blob, HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, or ImageData
+// From File, Blob, ImageBitmap, HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, or ImageData
 const result = await decodeQRFile(file);
 if (result.success) {
   console.log(result.text, result.encoding, result.rawBytes);
@@ -46,6 +46,7 @@ const liveResult = await decodeQRImageData(frame, { mode: 'live' });
 | `mode` | `'fast' \| 'live' \| 'balanced' \| 'aggressive'` | `'aggressive'` | Rescue depth: `fast` (original only), `live` (camera frames), `balanced` (color/sharpen/CLAHE/shear/crop), `aggressive` (all variants). |
 | `tryInvert` | `boolean` | `true` | Scan inverted (light-on-dark) images on miss. |
 | `characterSet` | `string` | — | Explicit charset for byte segments without an ECI marker (e.g. `'gbk'`, `'shift_jis'`). |
+| `signal` | `AbortSignal` | — | Optional signal to cancel decoding attempts. |
 
 ### `DecodeResult`
 

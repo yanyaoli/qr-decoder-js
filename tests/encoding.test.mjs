@@ -33,3 +33,13 @@ test('unknown ECI is reported instead of silently guessing', () => {
 test('ECI Latin-1 preserves the C1 control range', () => {
   assert.equal(decodeChunks([{ type: 'eci', assignmentNumber: 3 }, { type: 'byte', bytes: [0x80] }]).text, '\u0080');
 });
+
+test('supports expanded standard ECI assignments', () => {
+  // ECI 25: UTF-16BE "Hi"
+  assert.equal(decodeChunks([{ type: 'eci', assignmentNumber: 25 }, { type: 'byte', bytes: [0x00, 0x48, 0x00, 0x69] }]).text, 'Hi');
+  // ECI 22: Windows-1251 "При"
+  assert.equal(decodeChunks([{ type: 'eci', assignmentNumber: 22 }, { type: 'byte', bytes: [0xcf, 0xf0, 0xe8] }]).text, 'При');
+  // ECI 27 / 170: ASCII
+  assert.equal(decodeChunks([{ type: 'eci', assignmentNumber: 27 }, { type: 'byte', bytes: [0x4f, 0x4b] }]).text, 'OK');
+  assert.equal(decodeChunks([{ type: 'eci', assignmentNumber: 170 }, { type: 'byte', bytes: [0x4f, 0x4b] }]).text, 'OK');
+});

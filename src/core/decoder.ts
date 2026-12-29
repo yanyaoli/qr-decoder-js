@@ -19,10 +19,13 @@ import {
   toAdaptiveBinary,
   grayToImageData,
   enlargeSmallColorCode,
+  downscaleImageData,
 } from './preprocess.js';
 import { decodeChunks } from './encoding.js';
 
 const MODES = ['fast', 'live', 'balanced', 'aggressive'];
+const LARGE_IMAGE_PIXELS = 2_500_000;
+const ABORTED_RESULT = { success: false, error: 'Decode aborted' };
 
 /**
  * Decode a QR code from ImageData.
@@ -47,48 +50,97 @@ export async function decodeQRImageData(imageData, options: ReaderOptions = {}) 
     return { success: false, error: 'Invalid image data (expected ImageData or {width,height,data})' };
   }
 
-  const { mode = 'aggressive', tryInvert = true, characterSet } = options;
-  const effectiveMode = MODES.includes(mode) ? mode : 'balanced';
+  const { mode = 'aggressive', tryInvert = true, characterSet, signal } = options;
+  const aborted = () => Boolean(signal?.aborted);
+  if (aborted()) return ABORTED_RESULT;
+
+  const effectiveMode = MODES.includes(mode) ? mode : 'aggressive';
   const invert = tryInvert !== false;
   const { width, height, data } = imageData;
   const pixels = data instanceof Uint8ClampedArray ? data : new Uint8ClampedArray(data);
   const step = effectiveMode === 'live' && Math.min(width, height) >= 640 ? 3 : 1;
-  let hit = scanQR(pixels, width, height, invert, false, step);
-  let successVersion = 'original';
+  const isLargeImage = width * height > LARGE_IMAGE_PIXELS;
 
-  // Run inexpensive ink-specific passes before allocating full-frame colour variants.
-  if (!hit && effectiveMode !== 'fast') {
-    hit = scanBlueInk(imageData);
-    successVersion = 'adaptive-binary-blue-enhanced';
-    if (!hit && Math.max(width, height) <= 350) {
-      const enlarged = enlargeSmallColorCode(imageData);
-      if (enlarged) hit = scanQR(enlarged.data, enlarged.width, enlarged.height, invert, true);
-      successVersion = 'small-color-upscaled';
-    }
-    if (!hit && Math.min(width, height) > 960) {
-      hit = scanStretchedInk(imageData);
-      successVersion = 'otsu-binary-blue-enhanced-stretched';
-    }
-    if (!hit) {
+  let hit = null;
+  let successVersion = 'original';
+  let attemptTarget = imageData;
+
+  if (isLargeImage) {
+    // Fast path for high-megapixel photos: avoid running full-frame rescue passes
+    // on 10MP+ buffers before trying a 1280px copy and 480px local crops.
+    const scaled = downscaleImageData(imageData, 1280);
+    attemptTarget = scaled;
+    const scaledPixels = scaled.data instanceof Uint8ClampedArray ? scaled.data : new Uint8ClampedArray(scaled.data);
+    hit = scanQR(scaledPixels, scaled.width, scaled.height, invert, false, effectiveMode === 'live' ? 2 : 1);
+    successVersion = 'downscaled-original';
+
+    if (!hit && effectiveMode !== 'fast') {
+      if (aborted()) return ABORTED_RESULT;
       for (const center of [0.5, 0.6, 0.4]) {
+        if (aborted()) return ABORTED_RESULT;
         hit = scanBlueRegion(imageData, center);
         if (hit) {
           successVersion = 'blue-region';
           break;
         }
       }
+      if (!hit && !aborted()) {
+        hit = scanBlueInk(scaled);
+        successVersion = 'downscaled-adaptive-binary-blue-enhanced';
+      }
+      if (!hit && !aborted()) {
+        hit = scanStretchedInk(scaled);
+        successVersion = 'downscaled-otsu-binary-blue-enhanced-stretched';
+      }
+    }
+
+    if (!hit && !aborted()) {
+      hit = scanQR(pixels, width, height, invert, false, step);
+      successVersion = 'original';
+    }
+  } else {
+    hit = scanQR(pixels, width, height, invert, false, step);
+    successVersion = 'original';
+
+    // Run inexpensive ink-specific passes before allocating full-frame colour variants.
+    if (!hit && effectiveMode !== 'fast') {
+      if (aborted()) return ABORTED_RESULT;
+      hit = scanBlueInk(imageData);
+      successVersion = 'adaptive-binary-blue-enhanced';
+      if (!hit && !aborted() && Math.max(width, height) <= 350) {
+        const enlarged = enlargeSmallColorCode(imageData);
+        if (enlarged) hit = scanQR(enlarged.data, enlarged.width, enlarged.height, invert, true);
+        successVersion = 'small-color-upscaled';
+      }
+      if (!hit && !aborted() && Math.min(width, height) > 960) {
+        hit = scanStretchedInk(imageData);
+        successVersion = 'otsu-binary-blue-enhanced-stretched';
+      }
+      if (!hit && !aborted()) {
+        for (const center of [0.5, 0.6, 0.4]) {
+          if (aborted()) return ABORTED_RESULT;
+          hit = scanBlueRegion(imageData, center);
+          if (hit) {
+            successVersion = 'blue-region';
+            break;
+          }
+        }
+      }
     }
   }
 
+  if (aborted()) return ABORTED_RESULT;
+
   if (!hit && (effectiveMode === 'balanced' || effectiveMode === 'aggressive')) {
-    const attempts = buildDecodeAttempts(imageData, effectiveMode, invert);
+    const attempts = buildDecodeAttempts(attemptTarget, effectiveMode, invert);
     for (const ver of attempts) {
+      if (aborted()) return ABORTED_RESULT;
       try {
         const variant = ver.data.data instanceof Uint8ClampedArray
           ? ver.data.data : new Uint8ClampedArray(ver.data.data);
         hit = scanQR(variant, ver.data.width, ver.data.height, invert);
         if (hit) {
-          successVersion = ver.label;
+          successVersion = isLargeImage ? `downscaled-${ver.label}` : ver.label;
           break;
         }
       } catch (e) {
@@ -96,6 +148,7 @@ export async function decodeQRImageData(imageData, options: ReaderOptions = {}) 
       }
     }
   }
+  if (aborted()) return ABORTED_RESULT;
   if (!hit) {
     return { success: false, error: 'No QR code found in the image' };
   }
@@ -236,7 +289,9 @@ function* buildDecodeAttempts(imageData, mode = 'balanced', tryInvert = true) {
  * @returns {Promise<import('../types').DecodeResult>}
  */
 export async function decodeQRFile(input, options: ReaderOptions = {}) {
+  if (options.signal?.aborted) return ABORTED_RESULT;
   const imgData = await toImageData(input);
+  if (options.signal?.aborted) return ABORTED_RESULT;
   const effectiveOptions: ReaderOptions = { mode: 'aggressive', ...options };
   return decodeQRImageData(imgData, effectiveOptions);
 }
@@ -253,7 +308,13 @@ async function toImageData(input) {
     return input;
   }
 
+  if (typeof ImageBitmap !== 'undefined' && input instanceof ImageBitmap) {
+    return imageDataFromBitmap(input);
+  }
   if (typeof HTMLImageElement !== 'undefined' && input instanceof HTMLImageElement) {
+    if (!input.complete) {
+      await waitForImageLoad(input);
+    }
     return imageDataFromElement(input);
   }
   if (typeof HTMLCanvasElement !== 'undefined' && input instanceof HTMLCanvasElement) {
@@ -270,26 +331,99 @@ async function toImageData(input) {
   }
 
   throw new TypeError(
-    'Unsupported input type; expected File, Blob, ImageData, HTMLImageElement, or Canvas'
+    'Unsupported input type; expected File, Blob, ImageData, ImageBitmap, HTMLImageElement, or Canvas'
   );
 }
 
+function waitForImageLoad(img) {
+  if (typeof img.decode === 'function') {
+    return img.decode().catch(() => new Promise((resolve, reject) => {
+      if (img.complete && (img.naturalWidth || img.width) > 0) {
+        resolve(undefined);
+        return;
+      }
+      img.addEventListener('load', () => resolve(undefined), { once: true });
+      img.addEventListener('error', () => reject(new Error('Failed to load image element')), { once: true });
+    }));
+  }
+  return new Promise((resolve, reject) => {
+    img.addEventListener('load', () => resolve(undefined), { once: true });
+    img.addEventListener('error', () => reject(new Error('Failed to load image element')), { once: true });
+  });
+}
+
+function imageDataFromBitmap(bitmap) {
+  const width = bitmap.width;
+  const height = bitmap.height;
+  if (!width || !height) {
+    throw new Error('Failed to read image dimensions');
+  }
+  if (typeof OffscreenCanvas !== 'undefined') {
+    const canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (ctx) {
+      ctx.drawImage(bitmap, 0, 0);
+      return ctx.getImageData(0, 0, width, height);
+    }
+  }
+  if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (ctx) {
+      ctx.drawImage(bitmap, 0, 0);
+      return ctx.getImageData(0, 0, width, height);
+    }
+  }
+  throw new Error('Canvas API is unavailable in this environment');
+}
+
 function imageDataFromElement(img) {
+  const width = img.naturalWidth || img.width;
+  const height = img.naturalHeight || img.height;
+  if (!width || !height) {
+    throw new Error('Failed to load image from element');
+  }
   const canvas = document.createElement('canvas');
-  canvas.width = img.naturalWidth || img.width;
-  canvas.height = img.naturalHeight || img.height;
+  canvas.width = width;
+  canvas.height = height;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   ctx.drawImage(img, 0, 0);
   return ctx.getImageData(0, 0, canvas.width, canvas.height);
 }
 
-function imageDataFromBlob(blob) {
+async function imageDataFromBlob(blob) {
+  // Prefer createImageBitmap + OffscreenCanvas so decodeQRFile(Blob/File) works inside Web Workers.
+  if (
+    typeof createImageBitmap === 'function' &&
+    (typeof OffscreenCanvas !== 'undefined' || typeof document !== 'undefined')
+  ) {
+    let bitmap;
+    try {
+      bitmap = await createImageBitmap(blob);
+      return imageDataFromBitmap(bitmap);
+    } catch {
+      // Fall back to HTMLImageElement below when available.
+    } finally {
+      bitmap?.close?.();
+    }
+  }
+
+  if (typeof Image === 'undefined' || typeof document === 'undefined') {
+    throw new Error('Failed to load image from blob');
+  }
+
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(blob);
     const img = new Image();
     img.onload = () => {
       URL.revokeObjectURL(url);
-      resolve(imageDataFromElement(img));
+      try {
+        resolve(imageDataFromElement(img));
+      } catch (e) {
+        reject(e);
+      }
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);

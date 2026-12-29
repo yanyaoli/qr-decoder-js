@@ -27,6 +27,8 @@ export interface ReaderOptions {
   tryInvert?: boolean;
   /** Character set for byte segments without an ECI marker (e.g. "gbk", "shift_jis"). */
   characterSet?: string;
+  /** Optional AbortSignal to cancel long-running decoding attempts. */
+  signal?: AbortSignal;
 }
 
 export function decodeQRImageData(
@@ -41,6 +43,7 @@ export function decodeQRFile(
     | File
     | Blob
     | ImageData
+    | ImageBitmap
     | HTMLImageElement
     | HTMLCanvasElement
     | OffscreenCanvas

@@ -413,8 +413,14 @@ function resetAll() {
   setStatus('Waiting for an image', 'idle');
 }
 
-async function decodeImage(blob, id, requireImageType = true) {
-  if (requireImageType && !blob.type.startsWith('image/')) {
+function isHeicFile(blob) {
+  if (/^image\/hei[cf]/i.test(blob?.type || '')) return true;
+  if (blob && 'name' in blob && /\.hei[cf]$/i.test(String(blob.name))) return true;
+  return false;
+}
+
+async function decodeImage(blob, id, signal, requireImageType = true) {
+  if (requireImageType && !blob.type.startsWith('image/') && !isHeicFile(blob)) {
     throw new Error('Please choose a valid image file.');
   }
   if (previewUrl) URL.revokeObjectURL(previewUrl);
@@ -433,11 +439,20 @@ async function decodeImage(blob, id, requireImageType = true) {
 
   // Let the browser paint the preview before the synchronous decoding work starts.
   await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
-  if (id !== requestId) return;
+  if (id !== requestId || signal?.aborted) return;
 
   const start = performance.now();
-  const result = await decodeQRFile(blob);
-  if (id !== requestId) return;
+  let result;
+  try {
+    result = await decodeQRFile(blob, { signal });
+  } catch (error) {
+    if (id !== requestId || signal?.aborted) return;
+    if (isHeicFile(blob)) {
+      throw new Error('HEIC/HEIF images are not supported by this browser. Convert to JPG or PNG first.');
+    }
+    throw error;
+  }
+  if (id !== requestId || signal?.aborted) return;
 
   if (!result.success) {
     setStatus('No QR code found', 'error');
@@ -467,9 +482,9 @@ async function decodeImage(blob, id, requireImageType = true) {
 
 async function handleFile(file) {
   if (!file) return;
-  const { id } = beginRequest();
+  const { id, signal } = beginRequest();
   try {
-    await decodeImage(file, id);
+    await decodeImage(file, id, signal);
   } catch (error) {
     if (id === requestId) {
       setStatus(error instanceof Error ? error.message : 'Could not read the image.', 'error');
@@ -488,7 +503,7 @@ async function handleUrl(value) {
     const response = await fetch(url, { signal });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const blob = await response.blob();
-    if (id === requestId) await decodeImage(blob, id, false);
+    if (id === requestId) await decodeImage(blob, id, signal, false);
   } catch (error) {
     if (id !== requestId || error?.name === 'AbortError') return;
     setStatus(

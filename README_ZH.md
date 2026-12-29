@@ -20,7 +20,7 @@ npm install qr-decoder-js
 ```js
 import { decodeQRFile, decodeQRImageData } from 'qr-decoder-js';
 
-// 从 File、Blob、HTMLImageElement、HTMLCanvasElement、OffscreenCanvas 或 ImageData 解码
+// 从 File、Blob、ImageBitmap、HTMLImageElement、HTMLCanvasElement、OffscreenCanvas 或 ImageData 解码
 const result = await decodeQRFile(file);
 if (result.success) {
   console.log(result.text, result.encoding, result.rawBytes);
@@ -46,6 +46,7 @@ const liveResult = await decodeQRImageData(frame, { mode: 'live' });
 | `mode` | `'fast' \| 'live' \| 'balanced' \| 'aggressive'` | `'aggressive'` | 解码深度：`fast`（仅原图）、`live`（实时帧）、`balanced`（色彩/锐化/CLAHE/错切/裁切）、`aggressive`（全部策略）。 |
 | `tryInvert` | `boolean` | `true` | 未命中时是否尝试反色（深底浅码）识别。 |
 | `characterSet` | `string` | — | 为无 ECI 标记的字节段指定字符集（如 `'gbk'`、`'shift_jis'`）。 |
+| `signal` | `AbortSignal` | — | 可选的 `AbortSignal`，用于取消解码任务。 |
 
 ### `DecodeResult`
 

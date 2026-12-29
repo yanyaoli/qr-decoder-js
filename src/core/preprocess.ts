@@ -71,6 +71,56 @@ function resizePlane(source: Uint8Array | Uint8ClampedArray, width: number, heig
   return output;
 }
 
+/** Downscale an ImageData buffer with bilinear sampling while preserving aspect ratio. */
+export function downscaleImageData(imageData, maxEdge = 1280) {
+  const { width, height, data } = imageData;
+  const longest = Math.max(width, height);
+  if (longest <= maxEdge) return imageData;
+
+  const scale = maxEdge / longest;
+  const outW = Math.max(1, Math.round(width * scale));
+  const outH = Math.max(1, Math.round(height * scale));
+  const out = createImageData(outW, outH);
+  const dst = out.data;
+  const ratioX = width / outW;
+  const ratioY = height / outH;
+
+  for (let y = 0; y < outH; y++) {
+    const sy = Math.max(0, Math.min(height - 1, (y + 0.5) * ratioY - 0.5));
+    const y0 = Math.floor(sy);
+    const y1 = Math.min(height - 1, y0 + 1);
+    const fy = sy - y0;
+    const row0 = y0 * width;
+    const row1 = y1 * width;
+    const dstRow = y * outW;
+
+    for (let x = 0; x < outW; x++) {
+      const sx = Math.max(0, Math.min(width - 1, (x + 0.5) * ratioX - 0.5));
+      const x0 = Math.floor(sx);
+      const x1 = Math.min(width - 1, x0 + 1);
+      const fx = sx - x0;
+
+      const i00 = (row0 + x0) * 4;
+      const i01 = (row0 + x1) * 4;
+      const i10 = (row1 + x0) * 4;
+      const i11 = (row1 + x1) * 4;
+      const d = (dstRow + x) * 4;
+
+      const w00 = (1 - fx) * (1 - fy);
+      const w01 = fx * (1 - fy);
+      const w10 = (1 - fx) * fy;
+      const w11 = fx * fy;
+
+      dst[d] = Math.round(data[i00] * w00 + data[i01] * w01 + data[i10] * w10 + data[i11] * w11);
+      dst[d + 1] = Math.round(data[i00 + 1] * w00 + data[i01 + 1] * w01 + data[i10 + 1] * w10 + data[i11 + 1] * w11);
+      dst[d + 2] = Math.round(data[i00 + 2] * w00 + data[i01 + 2] * w01 + data[i10 + 2] * w10 + data[i11 + 2] * w11);
+      dst[d + 3] = Math.round(data[i00 + 3] * w00 + data[i01 + 3] * w01 + data[i10 + 3] * w10 + data[i11 + 3] * w11);
+    }
+  }
+
+  return out;
+}
+
 /** Enlarge small colored codes before and after adaptive thresholding. */
 export function enlargeSmallColorCode(imageData) {
   const { data, width, height } = imageData;

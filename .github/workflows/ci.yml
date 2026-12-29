@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm run typecheck
+
+      - name: Test
+        run: pnpm test
+
+      - name: Smoke test ESM and CJS exports
+        run: |
+          node -e "import('./dist/esm/index.js').then(m => { if (typeof m.decodeQRFile !== 'function' || typeof m.decodeQRImageData !== 'function') process.exit(1); })"
+          node -e "const m = require('./dist/cjs/index.js'); if (typeof m.decodeQRFile !== 'function' || typeof m.decodeQRImageData !== 'function') process.exit(1);"
+
+      - name: Build demo
+        run: pnpm run build:demo

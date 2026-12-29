@@ -188,7 +188,34 @@ export function decodeWithFallback(bytes: Uint8Array, detectedEncoding?: string)
 }
 
 // Decode each byte segment separately: an ECI assignment applies to subsequent segments.
-const ECI_ENCODINGS = { 3: 'iso-8859-1', 20: 'shift_jis', 26: 'utf-8', 28: 'big5', 29: 'gb18030', 30: 'euc-kr' };
+const ECI_ENCODINGS = {
+  3: 'iso-8859-1',
+  4: 'iso-8859-2',
+  5: 'iso-8859-3',
+  6: 'iso-8859-4',
+  7: 'iso-8859-5',
+  8: 'iso-8859-6',
+  9: 'iso-8859-7',
+  10: 'iso-8859-8',
+  11: 'iso-8859-9',
+  12: 'iso-8859-10',
+  13: 'windows-874',
+  15: 'iso-8859-13',
+  16: 'iso-8859-14',
+  17: 'iso-8859-15',
+  20: 'shift_jis',
+  21: 'windows-1250',
+  22: 'windows-1251',
+  23: 'windows-1252',
+  24: 'windows-1256',
+  25: 'utf-16be',
+  26: 'utf-8',
+  27: 'ascii',
+  28: 'big5',
+  29: 'gb18030',
+  30: 'euc-kr',
+  170: 'ascii',
+};
 
 export function decodeChunks(chunks, characterSet) {
   let eci = null;
