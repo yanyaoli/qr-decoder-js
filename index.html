@@ -548,10 +548,96 @@
       color: var(--ink);
     }
 
-    .segmented button[aria-pressed="true"] {
+    .segmented button[aria-pressed="true"],
+    .segmented button[aria-selected="true"] {
       background: #fff;
       color: var(--ink);
       box-shadow: 0 1px 2px rgba(15, 23, 42, .08);
+    }
+
+    .tab-pane {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .camera-stage {
+      position: relative;
+      flex: 1;
+      min-height: 256px;
+      border-radius: 10px;
+      overflow: hidden;
+      background: #14171a;
+      border: 1px solid var(--border-soft);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .camera-stage video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .camera-placeholder {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      color: rgba(255, 255, 255, .72);
+      font-size: 13px;
+      text-align: center;
+      padding: 24px;
+      user-select: none;
+    }
+
+    .overlay-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    .preview-overlay {
+      inset: 12px;
+      width: calc(100% - 24px);
+      height: calc(100% - 24px);
+    }
+
+    .camera-badge {
+      position: absolute;
+      left: 10px;
+      bottom: 10px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(20, 23, 26, .72);
+      color: #fff;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      line-height: 1.4;
+      pointer-events: none;
+      backdrop-filter: blur(4px);
+    }
+
+    .camera-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 16px;
+    }
+
+    .camera-controls .primary {
+      flex: 1;
+    }
+
+    .camera-switch {
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 500;
     }
 
     .output {
@@ -690,39 +776,72 @@
     </section>
 
     <div class="workspace">
-      <section class="input-panel" aria-labelledby="input-heading">
+      <section class="input-panel" aria-label="Input source">
         <div class="panel-head">
-          <h2 id="input-heading">Image</h2>
+          <div class="segmented mode-tabs" role="tablist" aria-label="Input source">
+            <button id="tab-image" type="button" role="tab" aria-selected="true" aria-controls="panel-image">Image</button>
+            <button id="tab-camera" type="button" role="tab" aria-selected="false" aria-controls="panel-camera">Camera</button>
+          </div>
           <button id="clear-btn" class="text-btn" type="button" hidden>Clear</button>
         </div>
 
-        <div class="drop" id="drop-zone">
-          <div class="drop-icon" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 16V4m-4 4 4-4 4 4"/>
-              <path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>
-            </svg>
+        <div id="panel-image" class="tab-pane" role="tabpanel" aria-labelledby="tab-image">
+          <div class="drop" id="drop-zone">
+            <div class="drop-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 16V4m-4 4 4-4 4 4"/>
+                <path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>
+              </svg>
+            </div>
+            <strong>Drop an image here</strong>
+            <p class="hint">Or paste with <kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>V</kbd></p>
+            <label class="file-button">Choose image<input id="file-input" type="file" accept="image/*"></label>
           </div>
-          <strong>Drop an image here</strong>
-          <p class="hint">Or paste with <kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>V</kbd></p>
-          <label class="file-button">Choose image<input id="file-input" type="file" accept="image/*"></label>
+
+          <form id="url-form" class="url-section">
+            <label class="url-label" for="image-url">Image URL</label>
+            <div class="url-form">
+              <input id="image-url" type="url" placeholder="https://example.com/image.png" required>
+              <button class="primary" type="submit">Decode</button>
+            </div>
+          </form>
+
+          <p class="privacy-note">
+            <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="11" width="16" height="10" rx="2"/>
+              <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+            </svg>
+            <span>Decoded locally in your browser. Remote URLs require CORS.</span>
+          </p>
         </div>
 
-        <form id="url-form" class="url-section">
-          <label class="url-label" for="image-url">Image URL</label>
-          <div class="url-form">
-            <input id="image-url" type="url" placeholder="https://example.com/image.png" required>
-            <button class="primary" type="submit">Decode</button>
+        <div id="panel-camera" class="tab-pane" role="tabpanel" aria-labelledby="tab-camera" hidden>
+          <div class="camera-stage">
+            <div id="camera-placeholder" class="camera-placeholder">
+              <svg aria-hidden="true" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3Z"/>
+                <circle cx="12" cy="13" r="3"/>
+              </svg>
+              <span>Scan QR codes live with your camera</span>
+            </div>
+            <video id="camera-video" playsinline muted autoplay hidden></video>
+            <canvas id="camera-overlay" class="overlay-canvas" hidden></canvas>
+            <span id="camera-fps" class="camera-badge" hidden></span>
           </div>
-        </form>
 
-        <p class="privacy-note">
-          <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="4" y="11" width="16" height="10" rx="2"/>
-            <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
-          </svg>
-          <span>Decoded locally in your browser. Remote URLs require CORS.</span>
-        </p>
+          <div class="camera-controls">
+            <button id="camera-toggle" class="primary" type="button">Start camera</button>
+            <button id="camera-switch" class="action-btn camera-switch" type="button" hidden>Switch camera</button>
+          </div>
+
+          <p class="privacy-note">
+            <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="11" width="16" height="10" rx="2"/>
+              <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+            </svg>
+            <span>Decoded locally in your browser. Camera stays on your device.</span>
+          </p>
+        </div>
       </section>
 
       <section class="result-panel" aria-labelledby="result-heading">
@@ -744,6 +863,7 @@
             <span>Image preview</span>
           </div>
           <img id="preview" alt="Image to decode" hidden>
+          <canvas id="preview-overlay" class="overlay-canvas preview-overlay" hidden></canvas>
           <span id="preview-info" class="preview-info" hidden></span>
         </div>
 

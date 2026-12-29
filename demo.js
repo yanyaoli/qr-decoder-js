@@ -1,11 +1,25 @@
-import { decodeQRFile } from './dist/esm/index.js';
+import { decodeQRFile, decodeQRImageData } from './dist/esm/index.js';
+
+const tabImage = document.querySelector('#tab-image');
+const tabCamera = document.querySelector('#tab-camera');
+const panelImage = document.querySelector('#panel-image');
+const panelCamera = document.querySelector('#panel-camera');
 
 const fileInput = document.querySelector('#file-input');
 const dropZone = document.querySelector('#drop-zone');
 const urlForm = document.querySelector('#url-form');
 const urlInput = document.querySelector('#image-url');
 const clearButton = document.querySelector('#clear-btn');
+
+const cameraVideo = document.querySelector('#camera-video');
+const cameraOverlay = document.querySelector('#camera-overlay');
+const cameraPlaceholder = document.querySelector('#camera-placeholder');
+const cameraFps = document.querySelector('#camera-fps');
+const cameraToggle = document.querySelector('#camera-toggle');
+const cameraSwitch = document.querySelector('#camera-switch');
+
 const preview = document.querySelector('#preview');
+const previewOverlay = document.querySelector('#preview-overlay');
 const placeholder = document.querySelector('#preview-placeholder');
 const previewInfo = document.querySelector('#preview-info');
 const statusEl = document.querySelector('#status');
@@ -31,6 +45,19 @@ let copyTimer = null;
 let rawText = '';
 let detectedFormat = null;
 let showingFormatted = false;
+let lastLocation = null;
+let lastImageSize = null;
+
+// Live camera state
+let cameraStream = null;
+let cameraRunning = false;
+let cameraAbort = null;
+let cameraRafId = 0;
+let facingMode = 'environment';
+let lastLiveText = '';
+let lastCameraHitAt = 0;
+let captureCanvas = null;
+let captureCtx = null;
 
 function setStatus(message, state = 'idle') {
   statusText.textContent = message;
@@ -41,6 +68,110 @@ function setCopyFeedback(copied) {
   copyLabel.textContent = copied ? 'Copied' : 'Copy';
   copyIcon.hidden = copied;
   checkIcon.hidden = !copied;
+}
+
+function computeQrCorners(location) {
+  const { topLeft: tl, topRight: tr, bottomLeft: bl, alignmentPattern: ap, dimension } = location;
+  const span = Math.max(1, dimension - 7);
+  const ux = (tr.x - tl.x) / span;
+  const uy = (tr.y - tl.y) / span;
+  const vx = (bl.x - tl.x) / span;
+  const vy = (bl.y - tl.y) / span;
+
+  const c0 = { x: tl.x - 3.5 * ux - 3.5 * vx, y: tl.y - 3.5 * uy - 3.5 * vy };
+  const c1 = { x: tr.x + 3.5 * ux - 3.5 * vx, y: tr.y + 3.5 * uy - 3.5 * vy };
+  const c3 = { x: bl.x - 3.5 * ux + 3.5 * vx, y: bl.y - 3.5 * uy + 3.5 * vy };
+  let c2 = { x: c1.x + c3.x - c0.x, y: c1.y + c3.y - c0.y };
+
+  if (dimension > 21 && ap) {
+    const alignSpan = dimension - 10;
+    const expectedX = tl.x + alignSpan * (ux + vx);
+    const expectedY = tl.y + alignSpan * (uy + vy);
+    const rx = ap.x - expectedX;
+    const ry = ap.y - expectedY;
+    const maxShift = span * Math.hypot(ux, uy) * 0.35;
+    if (Math.hypot(rx, ry) < maxShift) {
+      const ratio = (dimension - 3.5) / alignSpan;
+      c2 = { x: c2.x + rx * ratio, y: c2.y + ry * ratio };
+    }
+  }
+
+  return { corners: [c0, c1, c2, c3], finders: [tl, tr, bl] };
+}
+
+function clearOverlay(canvas) {
+  const ctx = canvas.getContext('2d');
+  if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+  canvas.hidden = true;
+}
+
+function drawLocationOverlay(canvas, location, natW, natH, fitMode = 'contain') {
+  const boxW = canvas.clientWidth;
+  const boxH = canvas.clientHeight;
+  if (!location || !natW || !natH) {
+    clearOverlay(canvas);
+    return;
+  }
+  canvas.hidden = false;
+  const measuredW = boxW || canvas.clientWidth;
+  const measuredH = boxH || canvas.clientHeight;
+  if (!measuredW || !measuredH) {
+    clearOverlay(canvas);
+    return;
+  }
+
+  const dpr = window.devicePixelRatio || 1;
+  const targetW = Math.round(measuredW * dpr);
+  const targetH = Math.round(measuredH * dpr);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, measuredW, measuredH);
+
+  const scale = fitMode === 'cover'
+    ? Math.max(measuredW / natW, measuredH / natH)
+    : Math.min(measuredW / natW, measuredH / natH);
+  const offsetX = (measuredW - natW * scale) / 2;
+  const offsetY = (measuredH - natH * scale) / 2;
+  const map = p => ({ x: offsetX + p.x * scale, y: offsetY + p.y * scale });
+
+  const { corners, finders } = computeQrCorners(location);
+  const pts = corners.map(map);
+
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(34, 197, 94, 0.14)';
+  ctx.fill();
+  ctx.lineWidth = 2.5;
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#16a34a';
+  ctx.stroke();
+
+  for (const f of finders) {
+    const p = map(f);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+    ctx.fillStyle = '#22c55e';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+  }
+}
+
+function redrawPreviewOverlay() {
+  if (!lastLocation || !lastImageSize || preview.hidden) {
+    clearOverlay(previewOverlay);
+    return;
+  }
+  drawLocationOverlay(previewOverlay, lastLocation, lastImageSize.width, lastImageSize.height, 'contain');
 }
 
 function appendToken(frag, className, text) {
@@ -149,7 +280,7 @@ function appendXmlTagTokens(frag, tag) {
   }
   appendToken(frag, 'tok-punct', openMatch[1]);
   appendToken(frag, 'tok-tag', openMatch[2]);
-  let pos = openMatch[0].length;
+  const pos = openMatch[0].length;
   const closeMatch = tag.match(/(\s*\/?>)$/);
   const endPos = closeMatch ? tag.length - closeMatch[1].length : tag.length;
   const attrSlice = tag.slice(pos, endPos);
@@ -233,7 +364,6 @@ function detectCodeFormat(text) {
   const trimmed = text.trim();
   if (!trimmed) return null;
 
-  // 1. JSON object or array
   if (trimmed[0] === '{' || trimmed[0] === '[') {
     try {
       const parsed = JSON.parse(trimmed);
@@ -249,7 +379,6 @@ function detectCodeFormat(text) {
     }
   }
 
-  // 2. XML / SVG / XHTML
   if (trimmed.startsWith('<') && trimmed.endsWith('>')) {
     try {
       const doc = new DOMParser().parseFromString(trimmed, 'application/xml');
@@ -270,7 +399,6 @@ function detectCodeFormat(text) {
     }
   }
 
-  // 3. Multi-line Key-Value / vCard / YAML-like config
   if (!getSafeHttpUrl(trimmed)) {
     const normalized = text.replace(/\r\n?/g, '\n');
     const lines = normalized.split('\n');
@@ -370,19 +498,43 @@ function renderMetaChips(elapsedMs, result) {
   meta.hidden = false;
 }
 
-function beginRequest() {
-  requestController?.abort();
-  requestController = new AbortController();
-  requestId += 1;
+function renderDecodeSuccess(result, elapsedMs) {
+  rawText = result.text ?? '';
+  detectedFormat = detectCodeFormat(rawText);
+  showingFormatted = Boolean(detectedFormat);
+
+  setStatus('Decoded successfully', 'success');
+  applyContentView();
+  copyButton.hidden = false;
+  viewToggle.hidden = !detectedFormat;
+
+  const safeUrl = getSafeHttpUrl(rawText);
+  if (safeUrl) {
+    openLink.href = safeUrl;
+    openLink.hidden = false;
+  } else {
+    openLink.hidden = true;
+    openLink.removeAttribute('href');
+  }
+
+  renderMetaChips(elapsedMs, result);
+  clearButton.hidden = false;
+}
+
+function resetResultPanel() {
   closeLightbox();
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   previewUrl = null;
   rawText = '';
   detectedFormat = null;
   showingFormatted = false;
+  lastLocation = null;
+  lastImageSize = null;
+  lastLiveText = '';
 
   preview.removeAttribute('src');
   preview.hidden = true;
+  clearOverlay(previewOverlay);
   previewInfo.textContent = '';
   previewInfo.hidden = true;
   placeholder.hidden = false;
@@ -401,8 +553,14 @@ function beginRequest() {
   viewRawBtn.setAttribute('aria-pressed', 'false');
   openLink.hidden = true;
   openLink.removeAttribute('href');
-  clearButton.hidden = false;
+}
 
+function beginRequest() {
+  requestController?.abort();
+  requestController = new AbortController();
+  requestId += 1;
+  resetResultPanel();
+  clearButton.hidden = false;
   return { id: requestId, signal: requestController.signal };
 }
 
@@ -410,7 +568,7 @@ function resetAll() {
   beginRequest();
   urlInput.value = '';
   clearButton.hidden = true;
-  setStatus('Waiting for an image', 'idle');
+  setStatus(cameraRunning ? 'Scanning camera…' : 'Waiting for an image', cameraRunning ? 'loading' : 'idle');
 }
 
 function isHeicFile(blob) {
@@ -428,8 +586,10 @@ async function decodeImage(blob, id, signal, requireImageType = true) {
   preview.onload = () => {
     if (id !== requestId) return;
     if (preview.naturalWidth && preview.naturalHeight) {
+      lastImageSize = { width: preview.naturalWidth, height: preview.naturalHeight };
       previewInfo.textContent = `${preview.naturalWidth} × ${preview.naturalHeight} · Click to enlarge`;
       previewInfo.hidden = false;
+      redrawPreviewOverlay();
     }
   };
   preview.src = previewUrl;
@@ -462,22 +622,12 @@ async function decodeImage(blob, id, signal, requireImageType = true) {
   }
 
   const elapsedMs = Math.round(performance.now() - start);
-  rawText = result.text ?? '';
-  detectedFormat = detectCodeFormat(rawText);
-  showingFormatted = Boolean(detectedFormat);
-
-  setStatus('Decoded successfully', 'success');
-  applyContentView();
-  copyButton.hidden = false;
-  viewToggle.hidden = !detectedFormat;
-
-  const safeUrl = getSafeHttpUrl(rawText);
-  if (safeUrl) {
-    openLink.href = safeUrl;
-    openLink.hidden = false;
+  lastLocation = result.location || null;
+  if (preview.complete && preview.naturalWidth && preview.naturalHeight) {
+    lastImageSize = { width: preview.naturalWidth, height: preview.naturalHeight };
   }
-
-  renderMetaChips(elapsedMs, result);
+  renderDecodeSuccess(result, elapsedMs);
+  redrawPreviewOverlay();
 }
 
 async function handleFile(file) {
@@ -513,6 +663,194 @@ async function handleUrl(value) {
   }
 }
 
+// Live camera scanning
+function stopCamera() {
+  cameraRunning = false;
+  if (cameraRafId) {
+    cancelAnimationFrame(cameraRafId);
+    cameraRafId = 0;
+  }
+  if (cameraAbort) {
+    cameraAbort.abort();
+    cameraAbort = null;
+  }
+  if (cameraStream) {
+    for (const track of cameraStream.getTracks()) track.stop();
+    cameraStream = null;
+  }
+  cameraVideo.pause();
+  cameraVideo.srcObject = null;
+  cameraVideo.hidden = true;
+  clearOverlay(cameraOverlay);
+  cameraFps.hidden = true;
+  cameraPlaceholder.hidden = false;
+  cameraToggle.textContent = 'Start camera';
+  if (statusText.textContent === 'Scanning camera…') {
+    setStatus('Waiting for an image', 'idle');
+  }
+}
+
+function scheduleNextFrame() {
+  if (!cameraRunning) return;
+  cameraRafId = requestAnimationFrame(() => {
+    void scanCameraFrame();
+  });
+}
+
+async function scanCameraFrame() {
+  if (!cameraRunning) return;
+  const vw = cameraVideo.videoWidth;
+  const vh = cameraVideo.videoHeight;
+  if (!vw || !vh || cameraVideo.readyState < 2) {
+    scheduleNextFrame();
+    return;
+  }
+
+  const shortEdge = Math.min(vw, vh);
+  const scale = shortEdge > 960 ? 960 / shortEdge : 1;
+  const cw = Math.round(vw * scale);
+  const ch = Math.round(vh * scale);
+
+  if (!captureCanvas) {
+    captureCanvas = document.createElement('canvas');
+    captureCtx = captureCanvas.getContext('2d', { willReadFrequently: true });
+  }
+  if (!captureCtx) {
+    stopCamera();
+    setStatus('Canvas 2D context unavailable', 'error');
+    return;
+  }
+  if (captureCanvas.width !== cw || captureCanvas.height !== ch) {
+    captureCanvas.width = cw;
+    captureCanvas.height = ch;
+  }
+
+  captureCtx.drawImage(cameraVideo, 0, 0, cw, ch);
+  const frame = captureCtx.getImageData(0, 0, cw, ch);
+  const t0 = performance.now();
+  const result = await decodeQRImageData(frame, {
+    mode: 'live',
+    signal: cameraAbort?.signal,
+  });
+  const ms = Math.round(performance.now() - t0);
+  if (!cameraRunning) return;
+
+  cameraFps.textContent = `Live · ${ms} ms`;
+
+  if (result.success) {
+    lastCameraHitAt = performance.now();
+    if (result.location) {
+      const inv = 1 / scale;
+      const videoLoc = {
+        topLeft: { x: result.location.topLeft.x * inv, y: result.location.topLeft.y * inv },
+        topRight: { x: result.location.topRight.x * inv, y: result.location.topRight.y * inv },
+        bottomLeft: { x: result.location.bottomLeft.x * inv, y: result.location.bottomLeft.y * inv },
+        alignmentPattern: { x: result.location.alignmentPattern.x * inv, y: result.location.alignmentPattern.y * inv },
+        dimension: result.location.dimension,
+      };
+      drawLocationOverlay(cameraOverlay, videoLoc, vw, vh, 'cover');
+    }
+
+    if ((result.text ?? '') !== lastLiveText) {
+      lastLiveText = result.text ?? '';
+      const snapshotDataUrl = captureCanvas.toDataURL('image/jpeg', 0.85);
+      const snapId = ++requestId;
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      previewUrl = snapshotDataUrl;
+      lastLocation = result.location || null;
+      lastImageSize = { width: cw, height: ch };
+      preview.onload = () => {
+        if (snapId !== requestId) return;
+        previewInfo.textContent = `${cw} × ${ch} · Click to enlarge`;
+        previewInfo.hidden = false;
+        redrawPreviewOverlay();
+      };
+      preview.src = snapshotDataUrl;
+      preview.hidden = false;
+      placeholder.hidden = true;
+      renderDecodeSuccess(result, ms);
+      if (preview.complete && preview.naturalWidth) redrawPreviewOverlay();
+    }
+  } else if (performance.now() - lastCameraHitAt > 400) {
+    clearOverlay(cameraOverlay);
+  }
+
+  scheduleNextFrame();
+}
+
+async function startCamera() {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    setStatus('Camera unavailable (requires HTTPS or localhost)', 'error');
+    return;
+  }
+  stopCamera();
+  setStatus('Starting camera…', 'loading');
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: { ideal: facingMode },
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+      },
+      audio: false,
+    });
+    cameraStream = stream;
+    cameraVideo.srcObject = stream;
+    await cameraVideo.play();
+
+    if (navigator.mediaDevices.enumerateDevices) {
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const videoCount = devices.filter(d => d.kind === 'videoinput').length;
+        cameraSwitch.hidden = videoCount <= 1;
+      } catch {
+        cameraSwitch.hidden = true;
+      }
+    }
+
+    cameraPlaceholder.hidden = true;
+    cameraVideo.hidden = false;
+    cameraOverlay.hidden = false;
+    cameraFps.textContent = 'Live';
+    cameraFps.hidden = false;
+    cameraToggle.textContent = 'Stop camera';
+    cameraAbort = new AbortController();
+    cameraRunning = true;
+    lastCameraHitAt = 0;
+    setStatus('Scanning camera…', 'loading');
+    scheduleNextFrame();
+  } catch (error) {
+    stopCamera();
+    const message = error instanceof Error && error.name === 'NotAllowedError'
+      ? 'Camera permission denied'
+      : 'Could not access camera';
+    setStatus(message, 'error');
+  }
+}
+
+function switchTab(mode) {
+  const isCamera = mode === 'camera';
+  tabImage.setAttribute('aria-selected', String(!isCamera));
+  tabCamera.setAttribute('aria-selected', String(isCamera));
+  panelImage.hidden = isCamera;
+  panelCamera.hidden = !isCamera;
+  if (!isCamera) stopCamera();
+}
+
+// Event listeners
+tabImage.addEventListener('click', () => switchTab('image'));
+tabCamera.addEventListener('click', () => switchTab('camera'));
+
+cameraToggle.addEventListener('click', () => {
+  if (cameraRunning) stopCamera();
+  else void startCamera();
+});
+
+cameraSwitch.addEventListener('click', () => {
+  facingMode = facingMode === 'environment' ? 'user' : 'environment';
+  if (cameraRunning) void startCamera();
+});
+
 dropZone.addEventListener('click', event => {
   if (event.target.closest('.file-button') || event.target === fileInput) return;
   fileInput.click();
@@ -536,6 +874,7 @@ document.addEventListener('paste', event => {
     ?.getAsFile();
   if (file) {
     event.preventDefault();
+    if (tabImage.getAttribute('aria-selected') !== 'true') switchTab('image');
     handleFile(file);
   }
 });
@@ -591,6 +930,15 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape') closeLightbox();
 });
 
+window.addEventListener('resize', () => {
+  redrawPreviewOverlay();
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && cameraRunning) stopCamera();
+});
+
 window.addEventListener('pagehide', () => {
-  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  stopCamera();
+  if (previewUrl && previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
 });
