@@ -24,6 +24,11 @@ for (const style of ['blue', 'inverted', 'rotated', 'dot-matrix', 'sheared']) {
     const result = await decodeQRImageData({ width, height, data }, { mode: style === 'dot-matrix' ? 'aggressive' : 'fast' });
     assert.equal(result.success, true);
     assert.equal(result.text, fixture.text);
+    assert.ok(result.location);
+    if (style === 'sheared') {
+      assert.ok(result.location.topLeft.x >= 0 && result.location.topLeft.x <= width);
+      assert.ok(result.location.topLeft.y >= 0 && result.location.topLeft.y <= height);
+    }
     if (style === 'inverted') {
       const noInversion = await decodeQRImageData({ width, height, data }, { mode: 'aggressive', tryInvert: false });
       assert.equal(noInversion.success, false);
@@ -57,3 +62,21 @@ test('decodes a small blurred blue QR image generated from a standard matrix', a
   assert.equal(result.success, true);
   assert.equal(result.text, code.text);
 });
+
+for (const [label, fg, bg] of [
+  ['low-contrast red', [235, 95, 90], [245, 238, 228]],
+  ['bright green', [55, 220, 75], [235, 235, 235]],
+]) {
+  test(`decodes a synthetic ${label} QR image in balanced mode`, async () => {
+    const scale = 6, n = fixture.rows.length, width = n * scale, height = n * scale;
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const black = fixture.rows[Math.floor(y / scale)][Math.floor(x / scale)] === '1';
+      data.set([...(black ? fg : bg), 255], (y * width + x) * 4);
+    }
+    const result = await decodeQRImageData({ width, height, data }, { mode: 'balanced' });
+    assert.equal(result.success, true);
+    assert.equal(result.text, fixture.text);
+    assert.ok(result.location);
+  });
+}
