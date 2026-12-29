@@ -58,6 +58,7 @@ const liveResult = await decodeQRImageData(frame, { mode: 'live' });
 | `detectedEncoding` | `string \| null` | Auto-detected encoding when guessed. |
 | `rawBytes` | `Uint8Array` | Raw QR payload bytes before text decoding. |
 | `qrVersion` | `number` | QR symbol version (1–40). |
+| `location` | `QRLocation` | Finder and alignment coordinates (`topLeft`, `topRight`, `bottomLeft`, `alignmentPattern`, `dimension`) mapped to the input image space. |
 | `version` | `string` | Preprocessing stage that succeeded (e.g. `'original'`, `'clahe-red'`). |
 | `error` | `string` | Error message when decoding fails. |
 

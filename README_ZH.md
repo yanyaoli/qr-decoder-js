@@ -58,6 +58,7 @@ const liveResult = await decodeQRImageData(frame, { mode: 'live' });
 | `detectedEncoding` | `string \| null` | 自动猜测得到的编码。 |
 | `rawBytes` | `Uint8Array` | 文本解码前的原始字节数据。 |
 | `qrVersion` | `number` | 二维码版本号（1–40）。 |
+| `location` | `QRLocation` | 映射回原图坐标系的定位点与校正点坐标（`topLeft`、`topRight`、`bottomLeft`、`alignmentPattern`、`dimension`）。 |
 | `version` | `string` | 命中的预处理阶段（如 `'original'`、`'clahe-red'`）。 |
 | `error` | `string` | 解码失败原因。 |
 
