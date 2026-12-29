@@ -1,6 +1,6 @@
 {
   "name": "qr-decoder-js",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "description": "Dependency-free TypeScript QR code decoder for browsers",
   "type": "module",
   "main": "./dist/cjs/index.js",
